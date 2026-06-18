@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('用户反馈')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('用户反馈')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/feedback}" method="get">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == status}"></option>
+      </select>
+      <input name="keyword" placeholder="内容、联系方式、页面、用户" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>内容</th><th>用户</th><th>页面</th><th>状态</th><th>时间</th><th>操作</th></tr></thead>
+      <tbody>
+      <tr th:each="item : ${feedbackPage.items}">
+        <td th:text="${item.id}"></td>
+        <td>
+          <div th:text="${#strings.abbreviate(item.content, 120)}"></div>
+          <div class="muted" th:text="${item.contact}"></div>
+          <div class="thumbs" th:if="${!#lists.isEmpty(item.imageUrls)}">
+            <a class="thumb" th:each="image : ${item.imageUrls}" th:href="${image}" target="_blank" rel="noreferrer">
+              <img th:src="${image}" alt="反馈截图">
+            </a>
+          </div>
+        </td>
+        <td><a th:href="@{/users/{id}(id=${item.userId})}" th:text="${item.userNickname ?: item.userPhone}"></a></td>
+        <td><div th:text="${item.pageLabel ?: '-'}"></div><a class="muted" th:if="${item.pageUrl}" th:href="${item.pageUrl}" target="_blank" rel="noreferrer" th:text="${#strings.abbreviate(item.pageUrl, 50)}"></a></td>
+        <td><span th:class="'badge ' + ${#strings.toLowerCase(item.status)}" th:text="${item.status}"></span></td>
+        <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td><a class="button secondary" th:href="@{/feedback/{id}(id=${item.id})}">处理</a></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${feedbackPage}, '/feedback')}"></div>
+  </main>
+</div>
+</body>
+</html>

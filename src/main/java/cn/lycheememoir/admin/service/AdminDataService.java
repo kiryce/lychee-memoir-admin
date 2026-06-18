@@ -1,0 +1,1703 @@
+package cn.lycheememoir.admin.service;
+
+import cn.lycheememoir.admin.config.AdminProperties;
+import jakarta.servlet.http.HttpServletRequest;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.jsoup.Jsoup;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+@Service
+public class AdminDataService {
+
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final List<String> FEEDBACK_STATUSES = List.of("OPEN", "PROCESSING", "RESOLVED", "CLOSED");
+    private static final List<String> POST_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
+    private static final List<String> POST_CATEGORIES = List.of("SECOND_HAND", "TUTORING", "QNA", "RENTAL", "OTHER");
+    private static final List<String> COMMENT_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
+    private static final List<String> KNOWLEDGE_STATUSES = List.of("ACTIVE", "DISABLED", "ARCHIVED");
+    private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
+    private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
+    private static final Pattern SCRIPT_SRC_PATTERN = Pattern.compile("(?is)<script\\b[^>]*\\bsrc\\s*=\\s*([\"'])(.*?)\\1");
+    private static final Pattern STYLESHEET_HREF_PATTERN = Pattern.compile("(?is)<link\\b(?=[^>]*\\brel\\s*=\\s*([\"'])[^\"']*stylesheet[^\"']*\\1)[^>]*\\bhref\\s*=\\s*([\"'])(.*?)\\2");
+    private static final Pattern RESOURCE_URL_PATTERN = Pattern.compile("(?is)\\b(?:src|poster)\\s*=\\s*([\"'])(https://[^\"']+)\\1|url\\((['\"]?)(https://[^)'\"]+)\\3\\)");
+
+    private final JdbcTemplate jdbcTemplate;
+    private final AdminAuditService auditService;
+    private final ObjectMapper objectMapper;
+    private final AdminProperties properties;
+    private final AdminHtmlCoverCaptureService htmlCoverCaptureService;
+
+    public AdminDataService(
+            JdbcTemplate jdbcTemplate,
+            AdminAuditService auditService,
+            ObjectMapper objectMapper,
+            AdminProperties properties,
+            AdminHtmlCoverCaptureService htmlCoverCaptureService
+    ) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.auditService = auditService;
+        this.objectMapper = objectMapper;
+        this.properties = properties;
+        this.htmlCoverCaptureService = htmlCoverCaptureService;
+    }
+
+    public Dashboard dashboard() {
+        return new Dashboard(
+                count("select count(*) from public.alumni_post where status = 'PENDING'"),
+                count("select count(*) from public.user_feedback where status in ('OPEN','PROCESSING')"),
+                count("select count(*) from public.app_user where deleted_at is null"),
+                count("select count(*) from public.app_user where deleted_at is null and created_at >= CURRENT_DATE"),
+                count("select count(*) from public.alumni_post where created_at >= CURRENT_DATE"),
+                count("select count(*) from public.post_comment where created_at >= CURRENT_DATE"),
+                count("select count(*) from public.ai_usage_ledger where created_at >= CURRENT_DATE"),
+                count("select count(*) from public.knowledge_document"),
+                count("select count(*) from public.campus_place where enabled = true")
+        );
+    }
+
+    public PageResult<PostRow> posts(String status, String campusId, String keyword, Boolean template, String contentType, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.alumni_post p
+                join public.app_user u on u.id = p.author_id
+                left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
+                where 1 = 1
+                """);
+        if (hasText(status)) {
+            parts.add("and p.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(campusId)) {
+            parts.add("and p.campus_id = ?", campusId.trim());
+        }
+        if (hasText(contentType)) {
+            parts.add("and p.content_type = ?", contentType.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (p.body ilike ? or p.plain_body ilike ? or p.template_title ilike ? or u.phone ilike ? or u.nickname ilike ? or cp.place_name ilike ?)",
+                    like, like, like, like, like, like);
+        }
+        if (template != null) {
+            parts.add("and p.template_enabled = ?", template);
+        }
+        String select = """
+                select p.id, p.campus_id, p.place_id, cp.place_name, p.content_type, p.status, p.category,
+                       left(coalesce(p.plain_body, p.body), 180) as excerpt,
+                       coalesce(p.template_enabled, false) as template_enabled,
+                       u.id as author_id, u.phone as author_phone, u.nickname as author_nickname,
+                       p.created_at, p.updated_at,
+                       (select count(*) from public.post_like pl where pl.post_id = p.id) as like_count,
+                       (select count(*) from public.post_comment pc where pc.post_id = p.id) as comment_count
+                """;
+        return queryPage(select, parts, "order by p.created_at desc", page, size, this::mapPostRow);
+    }
+
+    public PostDetail postDetail(long postId) {
+        PostDetail detail = jdbcTemplate.queryForObject("""
+                select p.id, p.campus_id, p.place_id, cp.place_name, p.lng, p.lat, p.content_type, p.body,
+                       coalesce(p.plain_body, p.body) as plain_body, p.status, p.category, p.reject_reason,
+                       coalesce(p.images::text, '[]') as images,
+                       coalesce(p.review_required, false) as review_required,
+                       coalesce(p.risk_flags::text, '[]') as risk_flags,
+                       coalesce(p.external_assets_snapshot::text, '[]') as external_assets_snapshot,
+                       coalesce(p.template_enabled, false) as template_enabled, p.template_title,
+                       p.template_description, coalesce(p.template_sort_order, 0) as template_sort_order,
+                       coalesce(p.template_featured, false) as template_featured, p.templated_at,
+                       u.id as author_id, u.phone as author_phone, u.nickname as author_nickname, u.avatar_url,
+                       p.created_at, p.updated_at,
+                       (select count(*) from public.post_like pl where pl.post_id = p.id) as like_count,
+                       (select count(*) from public.post_comment pc where pc.post_id = p.id) as comment_count
+                from public.alumni_post p
+                join public.app_user u on u.id = p.author_id
+                left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
+                where p.id = ?
+                """, this::mapPostDetail, postId);
+        return detail == null ? null : detail.withModerationRecords(postModerationRecords(postId));
+    }
+
+    @Transactional
+    public void approvePost(long postId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set status = 'APPROVED', reject_reason = null, review_required = false, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, postId);
+        requireUpdated(updated, "帖子不存在");
+        auditService.record(actorPhone, "APPROVE_POST", "post", postId, null, request);
+    }
+
+    @Transactional
+    public void rejectPost(long postId, String reason, String actorPhone, HttpServletRequest request) {
+        if (!hasText(reason)) {
+            throw new IllegalArgumentException("拒绝原因不能为空");
+        }
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set status = 'REJECTED', reject_reason = ?, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, reason.trim(), postId);
+        requireUpdated(updated, "帖子不存在");
+        auditService.record(actorPhone, "REJECT_POST", "post", postId, limit(reason.trim(), 300), request);
+    }
+
+    @Transactional
+    public void deletePost(long postId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, postId);
+        requireUpdated(updated, "帖子不存在");
+        auditService.record(actorPhone, "DELETE_POST", "post", postId, null, request);
+    }
+
+    @Transactional
+    public void enableHtmlTemplate(
+            long postId,
+            String title,
+            String description,
+            int sortOrder,
+            boolean featured,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set template_enabled = true,
+                    template_title = ?,
+                    template_description = ?,
+                    template_sort_order = ?,
+                    template_featured = ?,
+                    templated_at = coalesce(templated_at, CURRENT_TIMESTAMP),
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                  and content_type = 'HTML'
+                  and status = 'APPROVED'
+                """, nullIfBlank(title), nullIfBlank(description), sortOrder, featured, postId);
+        requireUpdated(updated, "只有已通过审核的 HTML 帖子可以设为模板");
+        auditService.record(actorPhone, "ENABLE_HTML_TEMPLATE", "post", postId, "featured=" + featured + ", sortOrder=" + sortOrder, request);
+    }
+
+    @Transactional
+    public void updateHtmlTemplate(
+            long postId,
+            String title,
+            String description,
+            int sortOrder,
+            boolean featured,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set template_title = ?,
+                    template_description = ?,
+                    template_sort_order = ?,
+                    template_featured = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                  and template_enabled = true
+                  and content_type = 'HTML'
+                  and status = 'APPROVED'
+                """, nullIfBlank(title), nullIfBlank(description), sortOrder, featured, postId);
+        requireUpdated(updated, "模板不存在或已下架");
+        auditService.record(actorPhone, "UPDATE_HTML_TEMPLATE", "post", postId, "featured=" + featured + ", sortOrder=" + sortOrder, request);
+    }
+
+    @Transactional
+    public void disableHtmlTemplate(long postId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set template_enabled = false,
+                    template_featured = false,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                  and template_enabled = true
+                """, postId);
+        requireUpdated(updated, "模板不存在或已下架");
+        auditService.record(actorPhone, "DISABLE_HTML_TEMPLATE", "post", postId, null, request);
+    }
+
+    public PageResult<HtmlTemplateRow> htmlTemplates(String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.alumni_post p
+                join public.app_user u on u.id = p.author_id
+                left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
+                where p.template_enabled = true
+                  and p.content_type = 'HTML'
+                  and p.status = 'APPROVED'
+                """);
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        p.template_title ilike ? or p.template_description ilike ?
+                        or p.plain_body ilike ? or p.body ilike ?
+                        or u.phone ilike ? or u.nickname ilike ? or cp.place_name ilike ?
+                    )
+                    """, like, like, like, like, like, like, like);
+        }
+        String select = """
+                select p.id, p.campus_id, p.place_id, cp.place_name, p.template_title,
+                       p.template_description, coalesce(p.template_sort_order, 0) as template_sort_order,
+                       coalesce(p.template_featured, false) as template_featured,
+                       p.templated_at, left(coalesce(p.plain_body, p.body), 180) as excerpt,
+                       u.id as author_id, u.phone as author_phone, u.nickname as author_nickname,
+                       p.created_at, p.updated_at
+                """;
+        return queryPage(select, parts,
+                "order by p.template_featured desc, p.template_sort_order asc, p.templated_at desc nulls last, p.created_at desc",
+                page, size, this::mapHtmlTemplateRow);
+    }
+
+    @Transactional
+    public HtmlProjectUploadResult createUploadedHtmlPost(
+            AdminHtmlProjectImportService.ImportedHtmlProject imported,
+            long authorId,
+            String campusId,
+            String placeId,
+            String category,
+            String status,
+            boolean templateEnabled,
+            String templateTitle,
+            String templateDescription,
+            int templateSortOrder,
+            boolean templateFeatured,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        requireActiveUser(authorId);
+        PlaceLocation place = requireEnabledPlace(campusId, placeId);
+        String normalizedStatus = normalizeStatus(status, POST_STATUSES, "帖子状态不合法");
+        String normalizedCategory = normalizeStatus(category, POST_CATEGORIES, "帖子分类不合法");
+        if (templateEnabled && !"APPROVED".equals(normalizedStatus)) {
+            throw new IllegalArgumentException("只有已通过审核的 HTML 帖子可以直接设为模板");
+        }
+        String imagesJson = writeJsonStringList(imported.imageUrls());
+        boolean enabledTemplate = templateEnabled;
+        Timestamp templatedAt = enabledTemplate ? Timestamp.valueOf(LocalDateTime.now()) : null;
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            var ps = connection.prepareStatement("""
+                    insert into public.alumni_post
+                    (author_id, campus_id, lng, lat, place_id, content_type, body, plain_body, status, category,
+                     reject_reason, images, template_enabled, template_title, template_description, template_sort_order,
+                     template_featured, templated_at, review_required, risk_flags, external_assets_snapshot,
+                     version, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, 'HTML', ?, ?, ?, ?, null, ?::jsonb, ?, ?, ?, ?, ?, ?, false, ?::jsonb, ?::jsonb,
+                            0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    """, new String[]{"id"});
+            ps.setLong(1, authorId);
+            ps.setString(2, place.campusId());
+            ps.setDouble(3, place.lng());
+            ps.setDouble(4, place.lat());
+            ps.setString(5, place.placeId());
+            ps.setString(6, imported.body());
+            ps.setString(7, imported.plainBody());
+            ps.setString(8, normalizedStatus);
+            ps.setString(9, normalizedCategory);
+            ps.setString(10, imagesJson);
+            ps.setBoolean(11, enabledTemplate);
+            ps.setString(12, nullIfBlank(templateTitle));
+            ps.setString(13, nullIfBlank(templateDescription));
+            ps.setInt(14, templateSortOrder);
+            ps.setBoolean(15, templateFeatured);
+            ps.setTimestamp(16, templatedAt);
+            ps.setString(17, writeJsonStringList(imported.riskFlags()));
+            ps.setString(18, writeJson(imported.externalAssets()));
+            return ps;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        if (key == null) {
+            throw new IllegalStateException("创建 HTML 帖子失败");
+        }
+        long postId = key.longValue();
+        String detail = "files=%d, uploadedAssets=%d, mirroredExternalAssets=%d, riskFlags=%s, template=%s".formatted(
+                imported.fileCount(), imported.uploadedAssetCount(), imported.externalAssets().size(),
+                imported.riskFlags(), enabledTemplate);
+        auditService.record(actorPhone, "UPLOAD_HTML_PROJECT", "post", postId, detail, request);
+        if ("APPROVED".equals(normalizedStatus)) {
+            scheduleHtmlCoverAfterCommit(postId);
+        }
+        return new HtmlProjectUploadResult(postId, imported.fileCount(), imported.uploadedAssetCount(), imported.warnings());
+    }
+
+    private void scheduleHtmlCoverAfterCommit(long postId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    htmlCoverCaptureService.captureApprovedPostCover(postId);
+                }
+            });
+            return;
+        }
+        htmlCoverCaptureService.captureApprovedPostCover(postId);
+    }
+
+    public PageResult<PostUpdateRow> postUpdates(String status, Long postId, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.post_update_submission s
+                join public.alumni_post p on p.id = s.post_id
+                join public.app_user u on u.id = s.author_user_id
+                join public.agent_html_draft_session hs on hs.id = s.session_id
+                where 1=1
+                """);
+        if (hasText(status)) {
+            parts.add("and s.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (postId != null) {
+            parts.add("and s.post_id = ?", postId);
+        }
+        String select = """
+                select s.id, s.post_id, s.author_user_id, u.phone as author_phone, u.nickname as author_nickname,
+                       hs.public_id as session_public_id, s.revision_id, s.revision_no, s.campus_id, s.place_id,
+                       s.category, left(coalesce(s.plain_body_snapshot, ''), 220) as plain_body_snapshot,
+                       s.status, s.reject_reason, s.reviewed_at, s.created_at, s.updated_at
+                """;
+        return queryPage(select, parts, "order by s.updated_at desc", page, size, this::mapPostUpdateRow);
+    }
+
+    public PostUpdateRow postUpdateDetail(long submissionId) {
+        return jdbcTemplate.query("""
+                select s.id, s.post_id, s.author_user_id, u.phone as author_phone, u.nickname as author_nickname,
+                       hs.public_id as session_public_id, s.revision_id, s.revision_no, s.campus_id, s.place_id,
+                       s.category, coalesce(s.plain_body_snapshot, '') as plain_body_snapshot,
+                       s.status, s.reject_reason, s.reviewed_at, s.created_at, s.updated_at
+                from public.post_update_submission s
+                join public.alumni_post p on p.id = s.post_id
+                join public.app_user u on u.id = s.author_user_id
+                join public.agent_html_draft_session hs on hs.id = s.session_id
+                where s.id = ?
+                """, rs -> {
+            if (!rs.next()) {
+                throw new IllegalArgumentException("帖子更新审核单不存在");
+            }
+            return mapPostUpdateRow(rs);
+        }, submissionId);
+    }
+
+    @Transactional
+    public void approvePostUpdate(long submissionId, String actorPhone, HttpServletRequest request) {
+        PostUpdateRow update = postUpdateDetail(submissionId);
+        if (!"PENDING".equals(update.status())) {
+            throw new IllegalArgumentException("仅待审核更新可以通过");
+        }
+        PlaceLocation place = requireEnabledPlace(update.campusId(), update.placeId());
+        List<DraftFile> files = draftFiles(update.revisionId());
+        String body = composeDraftBody(files);
+        String plainBody = Jsoup.parse(body).text();
+        if (!hasText(plainBody)) {
+            plainBody = "HTML 网页作品";
+        }
+        jdbcTemplate.update("""
+                update public.alumni_post
+                set campus_id = ?, lng = ?, lat = ?, place_id = ?, content_type = 'HTML',
+                    body = ?, plain_body = ?, category = ?, project_files = ?::jsonb,
+                    status = 'APPROVED', reject_reason = null, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, place.campusId(), place.lng(), place.lat(), place.placeId(), body, plainBody,
+                update.category(), writeJson(files), update.postId());
+        jdbcTemplate.update("""
+                update public.post_update_submission
+                set status = 'APPROVED', reject_reason = null, plain_body_snapshot = ?, reviewed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, plainBody, submissionId);
+        auditService.record(actorPhone, "APPROVE_POST_UPDATE", "post_update_submission", submissionId,
+                "postId=" + update.postId(), request);
+    }
+
+    @Transactional
+    public void rejectPostUpdate(long submissionId, String reason, String actorPhone, HttpServletRequest request) {
+        if (!hasText(reason)) {
+            throw new IllegalArgumentException("拒绝原因不能为空");
+        }
+        PostUpdateRow update = postUpdateDetail(submissionId);
+        if (!"PENDING".equals(update.status())) {
+            throw new IllegalArgumentException("仅待审核更新可以拒绝");
+        }
+        jdbcTemplate.update("""
+                update public.post_update_submission
+                set status = 'REJECTED', reject_reason = ?, reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, reason.trim(), submissionId);
+        auditService.record(actorPhone, "REJECT_POST_UPDATE", "post_update_submission", submissionId,
+                "postId=" + update.postId() + "; reason=" + reason.trim(), request);
+    }
+
+    public long defaultHtmlUploadAuthorId() {
+        return htmlUploadAuthorId(htmlUploadAuthorPhone());
+    }
+
+    public long htmlUploadAuthorId(String phone) {
+        String resolvedPhone = resolveHtmlUploadAuthorPhone(phone);
+        List<Long> ids = jdbcTemplate.query("""
+                select id
+                from public.app_user
+                where phone = ? and deleted_at is null and disabled = false
+                order by id asc
+                limit 1
+                """, (rs, rowNum) -> rs.getLong("id"), resolvedPhone);
+        if (ids.isEmpty()) {
+            throw new IllegalArgumentException("HTML 发布用户不存在或已禁用：" + resolvedPhone);
+        }
+        return ids.get(0);
+    }
+
+    public String resolveHtmlUploadAuthorPhone(String phone) {
+        return hasText(phone) ? phone.trim() : htmlUploadAuthorPhone();
+    }
+
+    public String htmlUploadAuthorPhone() {
+        AdminProperties.HtmlProject htmlProject = properties.htmlProject();
+        String phone = htmlProject == null ? null : htmlProject.uploadAuthorPhone();
+        if (!hasText(phone)) {
+            throw new IllegalStateException("请配置 ADMIN_HTML_UPLOAD_AUTHOR_PHONE 后再上传 HTML 项目");
+        }
+        return phone.trim();
+    }
+
+
+    public PageResult<UserRow> users(String keyword, Boolean disabled, boolean includeDeleted, int page, int size) {
+        SqlParts parts = new SqlParts("from public.app_user u where 1 = 1");
+        if (!includeDeleted) {
+            parts.add("and u.deleted_at is null");
+        }
+        if (disabled != null) {
+            parts.add("and u.disabled = ?", disabled);
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (u.phone ilike ? or u.nickname ilike ? or cast(u.id as text) = ?)", like, like, keyword.trim());
+        }
+        String select = """
+                select u.id, u.phone, u.nickname, u.avatar_url, u.lychee_count, u.disabled, u.deleted_at,
+                       u.token_version, u.last_login_at, u.created_at, u.updated_at,
+                       (select count(*) from public.alumni_post p where p.author_id = u.id) as post_count,
+                       (select count(*) from public.post_comment c where c.user_id = u.id) as comment_count,
+                       (select count(*) from public.post_like l where l.user_id = u.id) as like_count,
+                       (select count(*) from public.user_feedback f where f.user_id = u.id) as feedback_count
+                """;
+        return queryPage(select, parts, "order by u.created_at desc", page, size, this::mapUserRow);
+    }
+
+    public UserDetail userDetail(long userId) {
+        return jdbcTemplate.queryForObject("""
+                select u.id, u.phone, u.nickname, u.avatar_url, u.lychee_count, u.disabled, u.deleted_at,
+                       u.token_version, u.last_login_at, u.created_at, u.updated_at,
+                       (select count(*) from public.alumni_post p where p.author_id = u.id) as post_count,
+                       (select count(*) from public.post_comment c where c.user_id = u.id) as comment_count,
+                       (select count(*) from public.post_like l where l.user_id = u.id) as like_count,
+                       (select count(*) from public.user_feedback f where f.user_id = u.id) as feedback_count,
+                       (select coalesce(sum(amount), 0) from public.ai_usage_ledger a where a.user_id = u.id and a.status = 'CHARGED') as ai_lychee_spent
+                from public.app_user u
+                where u.id = ?
+                """, this::mapUserDetail, userId);
+    }
+
+    @Transactional
+    public void banUser(long userId, String actorPhone, HttpServletRequest request) {
+        UserDetail target = userDetail(userId);
+        if (actorPhone != null && actorPhone.equals(target.phone())) {
+            throw new IllegalArgumentException("不能封禁当前登录的管理员手机号");
+        }
+        int updated = jdbcTemplate.update("""
+                update public.app_user
+                set disabled = true, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP
+                where id = ? and deleted_at is null
+                """, userId);
+        requireUpdated(updated, "用户不存在");
+        auditService.record(actorPhone, "BAN_USER", "user", userId, "phone=" + target.phone(), request);
+    }
+
+    @Transactional
+    public void unbanUser(long userId, String actorPhone, HttpServletRequest request) {
+        UserDetail target = userDetail(userId);
+        int updated = jdbcTemplate.update("""
+                update public.app_user
+                set disabled = false, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP
+                where id = ? and deleted_at is null
+                """, userId);
+        requireUpdated(updated, "用户不存在");
+        auditService.record(actorPhone, "UNBAN_USER", "user", userId, "phone=" + target.phone(), request);
+    }
+
+    public PageResult<FeedbackRow> feedback(String status, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.user_feedback f
+                join public.app_user u on u.id = f.user_id
+                where 1 = 1
+                """);
+        if (hasText(status)) {
+            parts.add("and f.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (f.content ilike ? or f.contact ilike ? or f.page_label ilike ? or f.page_url ilike ? or u.phone ilike ? or u.nickname ilike ?)",
+                    like, like, like, like, like, like);
+        }
+        String select = """
+                select f.id, f.user_id, u.phone as user_phone, u.nickname as user_nickname, f.content, f.contact,
+                       coalesce(f.image_urls::text, '[]') as image_urls, f.page_label, f.page_url, f.status,
+                       f.handler_note, f.created_at, f.updated_at
+                """;
+        return queryPage(select, parts, "order by f.created_at desc", page, size, this::mapFeedbackRow);
+    }
+
+    public FeedbackRow feedbackDetail(long feedbackId) {
+        return jdbcTemplate.queryForObject("""
+                select f.id, f.user_id, u.phone as user_phone, u.nickname as user_nickname, f.content, f.contact,
+                       coalesce(f.image_urls::text, '[]') as image_urls, f.page_label, f.page_url, f.status,
+                       f.handler_note, f.created_at, f.updated_at
+                from public.user_feedback f
+                join public.app_user u on u.id = f.user_id
+                where f.id = ?
+                """, (rs, rowNum) -> mapFeedbackRow(rs), feedbackId);
+    }
+
+    @Transactional
+    public void updateFeedback(long feedbackId, String status, String handlerNote, String actorPhone, HttpServletRequest request) {
+        String normalized = normalizeStatus(status, FEEDBACK_STATUSES, "反馈状态不合法");
+        FeedbackNotificationSeed seed = loadFeedbackNotificationSeed(feedbackId);
+        int updated = jdbcTemplate.update("""
+                update public.user_feedback
+                set status = ?, handler_note = ?, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, normalized, nullIfBlank(handlerNote), feedbackId);
+        requireUpdated(updated, "反馈不存在");
+        if (isFeedbackTerminal(normalized)) {
+            insertFeedbackProcessedNotification(seed.userId(), actorPhone, feedbackId, handlerNote);
+        }
+        auditService.record(actorPhone, "UPDATE_FEEDBACK", "feedback", feedbackId, "status=" + normalized, request);
+    }
+
+    private FeedbackNotificationSeed loadFeedbackNotificationSeed(long feedbackId) {
+        return jdbcTemplate.queryForObject("""
+                select user_id, status
+                from public.user_feedback
+                where id = ?
+                """, (rs, rowNum) -> new FeedbackNotificationSeed(
+                rs.getLong("user_id"),
+                rs.getString("status")
+        ), feedbackId);
+    }
+
+    private void insertFeedbackProcessedNotification(long recipientUserId, String actorPhone, long feedbackId, String handlerNote) {
+        Long actorUserId = findActorUserId(actorPhone);
+        if (actorUserId == null) {
+            return;
+        }
+        String content = hasText(handlerNote) ? handlerNote.trim() : "你的反馈已处理，感谢你帮助我们改进。";
+        jdbcTemplate.update("""
+                insert into public.user_notification (
+                    id, recipient_user_id, actor_user_id, type, post_id, comment_id, feedback_id,
+                    source_type, source_id, title, content, created_at
+                ) values (
+                    nextval('public.user_notification_id_seq'), ?, ?, 'FEEDBACK_PROCESSED', null, null, ?,
+                    'FEEDBACK', ?, '反馈处理结果', ?, CURRENT_TIMESTAMP
+                )
+                on conflict (recipient_user_id, type, source_type, source_id) do nothing
+                """, recipientUserId, actorUserId, feedbackId, feedbackId, limit(content, 500));
+    }
+
+    private Long findActorUserId(String actorPhone) {
+        Long actorUserId = findUserIdByPhone(actorPhone);
+        if (actorUserId != null) {
+            return actorUserId;
+        }
+        return findUserIdByPhone(htmlUploadAuthorPhone());
+    }
+
+    private Long findUserIdByPhone(String phone) {
+        if (!hasText(phone)) {
+            return null;
+        }
+        List<Long> ids = jdbcTemplate.query("""
+                select id
+                from public.app_user
+                where phone = ? and deleted_at is null
+                order by id asc
+                limit 1
+                """, (rs, rowNum) -> rs.getLong("id"), phone.trim());
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    private boolean isFeedbackTerminal(String status) {
+        return "RESOLVED".equals(status) || "CLOSED".equals(status);
+    }
+
+    public PageResult<CommentRow> comments(Long postId, String status, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.post_comment c
+                join public.app_user u on u.id = c.user_id
+                join public.alumni_post p on p.id = c.post_id
+                where 1 = 1
+                """);
+        if (postId != null) {
+            parts.add("and c.post_id = ?", postId);
+        }
+        if (hasText(status)) {
+            parts.add("and c.status = ?", normalizeStatus(status, COMMENT_STATUSES, "评论状态不合法"));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (c.content ilike ? or u.phone ilike ? or u.nickname ilike ?)", like, like, like);
+        }
+        String select = """
+                select c.id, c.post_id, c.parent_id, c.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       left(c.content, 260) as content, c.status, c.reject_reason, c.moderated_at,
+                       p.status as post_status, c.created_at, c.updated_at
+                """;
+        return queryPage(select, parts, "order by c.created_at desc", page, size, this::mapCommentRow);
+    }
+
+    @Transactional
+    public void approveComment(long commentId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.post_comment
+                set status = 'APPROVED', reject_reason = null, moderated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                where id = ? and status <> 'DELETED'
+                """, commentId);
+        requireUpdated(updated, "评论不存在或已删除");
+        auditService.record(actorPhone, "APPROVE_COMMENT", "comment", commentId, null, request);
+    }
+
+    @Transactional
+    public void rejectComment(long commentId, String reason, String actorPhone, HttpServletRequest request) {
+        if (!hasText(reason)) {
+            throw new IllegalArgumentException("拒绝原因不能为空");
+        }
+        int updated = jdbcTemplate.update("""
+                update public.post_comment
+                set status = 'REJECTED', reject_reason = ?, moderated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                where id = ? and status <> 'DELETED'
+                """, reason.trim(), commentId);
+        requireUpdated(updated, "评论不存在或已删除");
+        auditService.record(actorPhone, "REJECT_COMMENT", "comment", commentId, limit(reason.trim(), 300), request);
+    }
+
+    @Transactional
+    public void deleteComment(long commentId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.post_comment
+                set status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, commentId);
+        requireUpdated(updated, "评论不存在");
+        auditService.record(actorPhone, "DELETE_COMMENT", "comment", commentId, null, request);
+    }
+
+    public PageResult<PlaceRow> places(String campusId, Boolean enabled, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("from public.campus_place cp where 1 = 1");
+        if (hasText(campusId)) {
+            parts.add("and cp.campus_id = ?", campusId.trim());
+        }
+        if (enabled != null) {
+            parts.add("and cp.enabled = ?", enabled);
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (cp.place_name ilike ? or cp.place_id ilike ? or cp.kind ilike ?)", like, like, like);
+        }
+        String select = """
+                select cp.id, cp.campus_id, cp.place_id, cp.place_name, cp.kind, cp.lng, cp.lat, cp.enabled,
+                       cp.sort_order, cp.created_at, cp.updated_at,
+                       (select count(*) from public.alumni_post p where p.campus_id = cp.campus_id and p.place_id = cp.place_id) as post_count
+                """;
+        return queryPage(select, parts, "order by cp.campus_id asc, cp.sort_order asc, cp.id asc", page, size, this::mapPlaceRow);
+    }
+
+    public List<CampusOption> enabledCampuses() {
+        return jdbcTemplate.query("""
+                select distinct campus_id
+                from public.campus_place
+                where enabled = true
+                order by campus_id asc
+                """, (rs, rowNum) -> {
+            String campusId = rs.getString("campus_id");
+            return new CampusOption(campusId, campusLabel(campusId));
+        });
+    }
+
+    public List<PlaceOption> enabledPlaceOptions() {
+        return jdbcTemplate.query("""
+                select campus_id, place_id, place_name
+                from public.campus_place
+                where enabled = true
+                order by campus_id asc, sort_order asc, place_name asc, id asc
+                """, (rs, rowNum) -> new PlaceOption(
+                rs.getString("campus_id"),
+                rs.getString("place_id"),
+                rs.getString("place_name")
+        ));
+    }
+
+    @Transactional
+    public void setPlaceEnabled(long id, boolean enabled, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.campus_place
+                set enabled = ?, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, enabled, id);
+        requireUpdated(updated, "地点不存在");
+        auditService.record(actorPhone, enabled ? "ENABLE_PLACE" : "DISABLE_PLACE", "place", id, null, request);
+    }
+
+    public PageResult<KnowledgeRow> knowledge(String status, String sourceType, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("from public.knowledge_document d where 1 = 1");
+        if (hasText(status)) {
+            parts.add("and d.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(sourceType)) {
+            parts.add("and d.source_type = ?", sourceType.trim());
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (d.title ilike ? or d.department ilike ? or d.summary ilike ? or d.source_path ilike ?)", like, like, like, like);
+        }
+        String select = """
+                select d.id, d.title, d.source_type, d.source_path, d.source_url, d.department, d.publish_time,
+                       d.category, d.status, d.official, d.desensitized, left(coalesce(d.summary, d.clean_text, ''), 220) as summary,
+                       d.created_at, d.updated_at,
+                       (select count(*) from public.knowledge_chunk c where c.document_id = d.id) as chunk_count
+                """;
+        return queryPage(select, parts, "order by coalesce(d.publish_time, d.created_at) desc", page, size, this::mapKnowledgeRow);
+    }
+
+    @Transactional
+    public void setKnowledgeStatus(long id, String status, String actorPhone, HttpServletRequest request) {
+        String normalized = normalizeStatus(status, KNOWLEDGE_STATUSES, "知识库状态不合法");
+        int updated = jdbcTemplate.update("""
+                update public.knowledge_document
+                set status = ?, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, normalized, id);
+        requireUpdated(updated, "知识库文档不存在");
+        jdbcTemplate.update("update public.knowledge_chunk set status = ? where document_id = ?", normalized, id);
+        auditService.record(actorPhone, "UPDATE_KNOWLEDGE_STATUS", "knowledge_document", id, "status=" + normalized, request);
+    }
+
+    public PageResult<AiUsageRow> aiUsages(String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.ai_usage_ledger a
+                join public.app_user u on u.id = a.user_id
+                where 1 = 1
+                """);
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (u.phone ilike ? or u.nickname ilike ? or a.request_id ilike ? or a.feature ilike ?)", like, like, like, like);
+        }
+        String select = """
+                select a.id, a.user_id, u.phone as user_phone, u.nickname as user_nickname, a.request_id,
+                       a.feature, a.status, a.amount, a.remaining_lychee_count, a.prompt_tokens,
+                       a.completion_tokens, a.total_tokens, a.cache_hit_tokens, a.cache_miss_tokens,
+                       a.error_code, a.created_at, a.updated_at
+                """;
+        return queryPage(select, parts, "order by a.created_at desc", page, size, this::mapAiUsageRow);
+    }
+
+    public PageResult<AuditRow> auditLogs(String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("from public.admin_audit_log l where 1 = 1");
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (l.actor_phone ilike ? or l.action ilike ? or l.target_type ilike ? or l.detail ilike ?)", like, like, like, like);
+        }
+        String select = """
+                select l.id, l.actor_user_id, l.actor_phone, l.action, l.target_type, l.target_id,
+                       l.detail, l.ip_address, l.user_agent, l.created_at
+                """;
+        return queryPage(select, parts, "order by l.created_at desc", page, size, this::mapAuditRow);
+    }
+
+    public List<String> postStatuses() {
+        return POST_STATUSES;
+    }
+
+    public List<String> postCategories() {
+        return POST_CATEGORIES;
+    }
+
+    public List<String> feedbackStatuses() {
+        return FEEDBACK_STATUSES;
+    }
+
+    public List<String> commentStatuses() {
+        return COMMENT_STATUSES;
+    }
+
+    public List<String> knowledgeStatuses() {
+        return KNOWLEDGE_STATUSES;
+    }
+
+    public List<String> moderationTargetTypes() {
+        return MODERATION_TARGET_TYPES;
+    }
+
+    public List<String> moderationDecisions() {
+        return MODERATION_DECISIONS;
+    }
+
+    public PageResult<ModerationRecordRow> moderation(String targetType, String decision, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.content_moderation_record r
+                left join public.app_user u on u.id = r.user_id
+                where 1 = 1
+                """);
+        if (hasText(targetType)) {
+            parts.add("and r.target_type = ?", targetType.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(decision)) {
+            parts.add("and r.decision = ?", decision.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        r.target_url ilike ? or r.risk_labels ilike ? or r.reason ilike ?
+                        or u.phone ilike ? or u.nickname ilike ?
+                    )
+                    """, like, like, like, like, like);
+        }
+        String select = """
+                select r.id, r.target_type, r.user_id, r.target_id, r.target_url, r.service_code, r.decision,
+                       r.risk_labels, r.reason, r.raw_response, r.created_at
+                """;
+        return queryPage(select, parts, "order by r.created_at desc", page, size, this::mapModerationRecordRow);
+    }
+
+    public List<ModerationRecordRow> moderationRecords(String targetType, long targetId) {
+        return jdbcTemplate.query("""
+                select id, target_type, user_id, target_id, target_url, service_code, decision,
+                       risk_labels, reason, raw_response, created_at
+                from public.content_moderation_record
+                where target_type = ? and target_id = ?
+                order by created_at desc
+                limit 20
+                """, (rs, rowNum) -> mapModerationRecordRow(rs), targetType, targetId);
+    }
+
+    public List<ModerationRecordRow> postModerationRecords(long postId) {
+        return jdbcTemplate.query("""
+                select id, target_type, user_id, target_id, target_url, service_code, decision,
+                       risk_labels, reason, raw_response, created_at
+                from public.content_moderation_record
+                where target_id = ?
+                  and target_type in ('POST', 'POST_IMAGE')
+                order by created_at desc
+                limit 40
+                """, (rs, rowNum) -> mapModerationRecordRow(rs), postId);
+    }
+
+    private long count(String sql) {
+        Long value = jdbcTemplate.queryForObject(sql, Long.class);
+        return value == null ? 0L : value;
+    }
+
+    private <T> PageResult<T> queryPage(String select, SqlParts parts, String orderBy, int page, int size, RowMapperWithException<T> mapper) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
+        String countSql = "select count(*) " + parts.fromWhere;
+        Long total = jdbcTemplate.queryForObject(countSql, Long.class, parts.args.toArray());
+        String sql = select + " " + parts.fromWhere + " " + orderBy + " limit ? offset ?";
+        List<Object> args = new ArrayList<>(parts.args);
+        args.add(safeSize);
+        args.add(safePage * safeSize);
+        List<T> items = jdbcTemplate.query(sql, (rs, rowNum) -> mapper.map(rs), args.toArray());
+        return PageResult.of(items, safePage, safeSize, total == null ? 0 : total);
+    }
+
+    private PostRow mapPostRow(ResultSet rs) throws SQLException {
+        return new PostRow(
+                rs.getLong("id"),
+                rs.getString("campus_id"),
+                rs.getString("place_id"),
+                rs.getString("place_name"),
+                rs.getString("content_type"),
+                rs.getString("status"),
+                rs.getString("category"),
+                rs.getString("excerpt"),
+                rs.getBoolean("template_enabled"),
+                rs.getLong("author_id"),
+                rs.getString("author_phone"),
+                rs.getString("author_nickname"),
+                rs.getLong("like_count"),
+                rs.getLong("comment_count"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private PostUpdateRow mapPostUpdateRow(ResultSet rs) throws SQLException {
+        return new PostUpdateRow(
+                rs.getLong("id"),
+                rs.getLong("post_id"),
+                rs.getLong("author_user_id"),
+                rs.getString("author_phone"),
+                rs.getString("author_nickname"),
+                rs.getString("session_public_id"),
+                rs.getLong("revision_id"),
+                rs.getInt("revision_no"),
+                rs.getString("campus_id"),
+                rs.getString("place_id"),
+                rs.getString("category"),
+                rs.getString("plain_body_snapshot"),
+                rs.getString("status"),
+                rs.getString("reject_reason"),
+                rs.getObject("reviewed_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private PostDetail mapPostDetail(ResultSet rs, int rowNum) throws SQLException {
+        return new PostDetail(
+                rs.getLong("id"),
+                rs.getString("campus_id"),
+                rs.getString("place_id"),
+                rs.getString("place_name"),
+                rs.getObject("lng", Double.class),
+                rs.getObject("lat", Double.class),
+                rs.getString("content_type"),
+                rs.getString("body"),
+                rs.getString("plain_body"),
+                rs.getString("status"),
+                rs.getString("category"),
+                rs.getString("reject_reason"),
+                readJsonStringList(rs.getString("images")),
+                rs.getBoolean("review_required"),
+                readJsonStringList(rs.getString("risk_flags")),
+                readExternalAssets(rs.getString("external_assets_snapshot")),
+                externalScripts(rs.getString("body")),
+                externalStylesheets(rs.getString("body")),
+                externalAssets(rs.getString("body")),
+                List.of(),
+                rs.getBoolean("template_enabled"),
+                rs.getString("template_title"),
+                rs.getString("template_description"),
+                rs.getInt("template_sort_order"),
+                rs.getBoolean("template_featured"),
+                rs.getObject("templated_at", LocalDateTime.class),
+                rs.getLong("author_id"),
+                rs.getString("author_phone"),
+                rs.getString("author_nickname"),
+                rs.getString("avatar_url"),
+                rs.getLong("like_count"),
+                rs.getLong("comment_count"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private List<String> externalScripts(String body) {
+        if (body == null || body.isBlank()) {
+            return List.of();
+        }
+        Set<String> values = new LinkedHashSet<>();
+        Matcher matcher = SCRIPT_SRC_PATTERN.matcher(body);
+        while (matcher.find()) {
+            String src = matcher.group(2) == null ? "" : matcher.group(2).trim();
+            if (src.startsWith("https://") && !src.contains("/web-libs/")) {
+                values.add(src);
+            }
+        }
+        return List.copyOf(values);
+    }
+
+    private List<String> externalStylesheets(String body) {
+        if (body == null || body.isBlank()) {
+            return List.of();
+        }
+        Set<String> values = new LinkedHashSet<>();
+        Matcher matcher = STYLESHEET_HREF_PATTERN.matcher(body);
+        while (matcher.find()) {
+            String href = matcher.group(3) == null ? "" : matcher.group(3).trim();
+            if (href.startsWith("https://") && !href.contains("/web-libs/")) {
+                values.add(href);
+            }
+        }
+        return List.copyOf(values);
+    }
+
+    private List<String> externalAssets(String body) {
+        if (body == null || body.isBlank()) {
+            return List.of();
+        }
+        Set<String> values = new LinkedHashSet<>();
+        Matcher matcher = RESOURCE_URL_PATTERN.matcher(body);
+        while (matcher.find()) {
+            String value = matcher.group(2) != null ? matcher.group(2) : matcher.group(4);
+            if (value != null && !value.contains("/web-libs/")) {
+                values.add(value.trim());
+            }
+        }
+        values.removeAll(externalScripts(body));
+        values.removeAll(externalStylesheets(body));
+        return List.copyOf(values);
+    }
+
+    private UserRow mapUserRow(ResultSet rs) throws SQLException {
+        return new UserRow(
+                rs.getLong("id"),
+                rs.getString("phone"),
+                rs.getString("nickname"),
+                rs.getString("avatar_url"),
+                rs.getInt("lychee_count"),
+                rs.getBoolean("disabled"),
+                rs.getObject("deleted_at", LocalDateTime.class),
+                rs.getInt("token_version"),
+                rs.getObject("last_login_at", LocalDateTime.class),
+                rs.getLong("post_count"),
+                rs.getLong("comment_count"),
+                rs.getLong("like_count"),
+                rs.getLong("feedback_count"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private UserDetail mapUserDetail(ResultSet rs, int rowNum) throws SQLException {
+        UserRow row = mapUserRow(rs);
+        return new UserDetail(row, rs.getLong("ai_lychee_spent"));
+    }
+
+    private FeedbackRow mapFeedbackRow(ResultSet rs) throws SQLException {
+        return new FeedbackRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("content"),
+                rs.getString("contact"),
+                readJsonStringList(rs.getString("image_urls")),
+                rs.getString("page_label"),
+                rs.getString("page_url"),
+                rs.getString("status"),
+                rs.getString("handler_note"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private CommentRow mapCommentRow(ResultSet rs) throws SQLException {
+        return new CommentRow(
+                rs.getLong("id"),
+                rs.getLong("post_id"),
+                rs.getObject("parent_id", Long.class),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("content"),
+                rs.getString("status"),
+                rs.getString("reject_reason"),
+                rs.getObject("moderated_at", LocalDateTime.class),
+                rs.getString("post_status"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private PlaceRow mapPlaceRow(ResultSet rs) throws SQLException {
+        return new PlaceRow(
+                rs.getLong("id"),
+                rs.getString("campus_id"),
+                rs.getString("place_id"),
+                rs.getString("place_name"),
+                rs.getString("kind"),
+                rs.getDouble("lng"),
+                rs.getDouble("lat"),
+                rs.getBoolean("enabled"),
+                rs.getInt("sort_order"),
+                rs.getLong("post_count"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private KnowledgeRow mapKnowledgeRow(ResultSet rs) throws SQLException {
+        return new KnowledgeRow(
+                rs.getLong("id"),
+                rs.getString("title"),
+                rs.getString("source_type"),
+                rs.getString("source_path"),
+                rs.getString("source_url"),
+                rs.getString("department"),
+                rs.getObject("publish_time", LocalDateTime.class),
+                rs.getString("category"),
+                rs.getString("status"),
+                rs.getBoolean("official"),
+                rs.getBoolean("desensitized"),
+                rs.getString("summary"),
+                rs.getLong("chunk_count"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private AiUsageRow mapAiUsageRow(ResultSet rs) throws SQLException {
+        return new AiUsageRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("request_id"),
+                rs.getString("feature"),
+                rs.getString("status"),
+                rs.getInt("amount"),
+                rs.getInt("remaining_lychee_count"),
+                rs.getInt("prompt_tokens"),
+                rs.getInt("completion_tokens"),
+                rs.getInt("total_tokens"),
+                rs.getInt("cache_hit_tokens"),
+                rs.getInt("cache_miss_tokens"),
+                rs.getString("error_code"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private AuditRow mapAuditRow(ResultSet rs) throws SQLException {
+        return new AuditRow(
+                rs.getLong("id"),
+                rs.getObject("actor_user_id", Long.class),
+                rs.getString("actor_phone"),
+                rs.getString("action"),
+                rs.getString("target_type"),
+                rs.getObject("target_id", Long.class),
+                rs.getString("detail"),
+                rs.getString("ip_address"),
+                rs.getString("user_agent"),
+                rs.getObject("created_at", LocalDateTime.class)
+        );
+    }
+
+    private ModerationRecordRow mapModerationRecordRow(ResultSet rs) throws SQLException {
+        return new ModerationRecordRow(
+                rs.getLong("id"),
+                rs.getString("target_type"),
+                rs.getObject("user_id", Long.class),
+                rs.getObject("target_id", Long.class),
+                rs.getString("target_url"),
+                rs.getString("service_code"),
+                rs.getString("decision"),
+                rs.getString("risk_labels"),
+                rs.getString("reason"),
+                rs.getString("raw_response"),
+                rs.getObject("created_at", LocalDateTime.class)
+        );
+    }
+
+    private HtmlTemplateRow mapHtmlTemplateRow(ResultSet rs) throws SQLException {
+        return new HtmlTemplateRow(
+                rs.getLong("id"),
+                rs.getString("campus_id"),
+                rs.getString("place_id"),
+                rs.getString("place_name"),
+                rs.getString("template_title"),
+                rs.getString("template_description"),
+                rs.getInt("template_sort_order"),
+                rs.getBoolean("template_featured"),
+                rs.getObject("templated_at", LocalDateTime.class),
+                rs.getString("excerpt"),
+                rs.getLong("author_id"),
+                rs.getString("author_phone"),
+                rs.getString("author_nickname"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+
+    private void requireUpdated(int updated, String message) {
+        if (updated <= 0) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private void requireActiveUser(long userId) {
+        Integer count = jdbcTemplate.queryForObject("""
+                select count(*)
+                from public.app_user
+                where id = ? and deleted_at is null and disabled = false
+                """, Integer.class, userId);
+        if (count == null || count == 0) {
+            throw new IllegalArgumentException("作者用户不存在或已禁用");
+        }
+    }
+
+    private PlaceLocation requireEnabledPlace(String campusId, String placeId) {
+        if (!hasText(campusId) || !hasText(placeId)) {
+            throw new IllegalArgumentException("校区和地点不能为空");
+        }
+        List<PlaceLocation> places = jdbcTemplate.query("""
+                select campus_id, place_id, lng, lat
+                from public.campus_place
+                where campus_id = ?
+                  and enabled = true
+                  and (place_id = ? or place_name = ?)
+                order by case when place_id = ? then 0 else 1 end, sort_order asc, id asc
+                limit 1
+                """, (rs, rowNum) -> new PlaceLocation(
+                        rs.getString("campus_id"),
+                        rs.getString("place_id"),
+                        rs.getDouble("lng"),
+                        rs.getDouble("lat")
+                ), campusId.trim(), placeId.trim(), placeId.trim(), placeId.trim());
+        if (places.isEmpty()) {
+            throw new IllegalArgumentException("地点不存在或未启用");
+        }
+        return places.get(0);
+    }
+
+    private String campusLabel(String campusId) {
+        if (campusId == null) {
+            return "";
+        }
+        return switch (campusId) {
+            case "szu" -> "深圳大学";
+            case "yuehai" -> "粤海校区";
+            case "lihu" -> "丽湖校区";
+            default -> campusId;
+        };
+    }
+
+    private List<String> readJsonStringList(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<String> values = objectMapper.readValue(json, new TypeReference<>() {
+            });
+            return values == null
+                    ? List.of()
+                    : values.stream().filter(this::hasText).toList();
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private List<AdminHtmlProjectImportService.ExternalAssetSnapshot> readExternalAssets(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<AdminHtmlProjectImportService.ExternalAssetSnapshot> values = objectMapper.readValue(json, new TypeReference<>() {
+            });
+            return values == null ? List.of() : values;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private String writeJsonStringList(List<String> values) {
+        try {
+            return objectMapper.writeValueAsString(values == null ? List.of() : values);
+        } catch (Exception ex) {
+            return "[]";
+        }
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value == null ? List.of() : value);
+        } catch (Exception ex) {
+            return "[]";
+        }
+    }
+
+    private List<DraftFile> draftFiles(long revisionId) {
+        return jdbcTemplate.query("""
+                select f.path, f.language, b.content
+                from public.agent_web_draft_revision_file f
+                join public.agent_web_draft_file_blob b on b.id = f.blob_id
+                where f.revision_id = ?
+                order by f.sort_order asc, f.id asc
+                """, (rs, rowNum) -> new DraftFile(
+                rs.getString("path"),
+                rs.getString("language"),
+                rs.getString("content")
+        ), revisionId);
+    }
+
+    private String composeDraftBody(List<DraftFile> files) {
+        StringBuilder body = new StringBuilder();
+        DraftFile index = files.stream()
+                .filter(file -> "html".equalsIgnoreCase(file.language()) && file.path().toLowerCase(Locale.ROOT).endsWith("index.html"))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("更新版本缺少 index.html"));
+        for (DraftFile file : files) {
+            if ("css".equalsIgnoreCase(file.language())) {
+                body.append("<style>").append(file.content()).append("</style>\n");
+            }
+        }
+        body.append(Jsoup.parse(index.content()).body().html());
+        for (DraftFile file : files) {
+            if ("javascript".equalsIgnoreCase(file.language())) {
+                body.append("\n<script>").append(file.content()).append("</script>");
+            }
+        }
+        return body.toString().trim();
+    }
+
+    private String normalizeStatus(String status, List<String> allowed, String message) {
+        String normalized = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
+        if (!allowed.contains(normalized)) {
+            throw new IllegalArgumentException(message);
+        }
+        return normalized;
+    }
+
+    private String nullIfBlank(String value) {
+        return hasText(value) ? value.trim() : null;
+    }
+
+    private String limit(String value, int max) {
+        if (value == null || value.length() <= max) {
+            return value;
+        }
+        return value.substring(0, max);
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
+    private static final class SqlParts {
+        private String fromWhere;
+        private final List<Object> args = new ArrayList<>();
+
+        private SqlParts(String fromWhere) {
+            this.fromWhere = fromWhere;
+        }
+
+        private void add(String sql, Object... values) {
+            fromWhere = fromWhere + "\n" + sql;
+            args.addAll(List.of(values));
+        }
+    }
+
+    @FunctionalInterface
+    private interface RowMapperWithException<T> {
+        T map(ResultSet rs) throws SQLException;
+    }
+
+    public record Dashboard(
+            long pendingPosts,
+            long activeFeedback,
+            long totalUsers,
+            long todayUsers,
+            long todayPosts,
+            long todayComments,
+            long todayAiUsages,
+            long knowledgeDocuments,
+            long enabledPlaces
+    ) {
+    }
+
+    public record PostRow(
+            long id,
+            String campusId,
+            String placeId,
+            String placeName,
+            String contentType,
+            String status,
+            String category,
+            String excerpt,
+            boolean templateEnabled,
+            long authorId,
+            String authorPhone,
+            String authorNickname,
+            long likeCount,
+            long commentCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record PostUpdateRow(
+            long id,
+            long postId,
+            long authorUserId,
+            String authorPhone,
+            String authorNickname,
+            String sessionPublicId,
+            long revisionId,
+            int revisionNo,
+            String campusId,
+            String placeId,
+            String category,
+            String plainBodySnapshot,
+            String status,
+            String rejectReason,
+            LocalDateTime reviewedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record DraftFile(
+            String path,
+            String language,
+            String content
+    ) {
+    }
+
+    public record PostDetail(
+            long id,
+            String campusId,
+            String placeId,
+            String placeName,
+            Double lng,
+            Double lat,
+            String contentType,
+            String body,
+            String plainBody,
+            String status,
+            String category,
+            String rejectReason,
+            List<String> images,
+            boolean reviewRequired,
+            List<String> riskFlags,
+            List<AdminHtmlProjectImportService.ExternalAssetSnapshot> mirroredAssets,
+            List<String> externalScripts,
+            List<String> externalStylesheets,
+            List<String> externalAssets,
+            List<ModerationRecordRow> moderationRecords,
+            boolean templateEnabled,
+            String templateTitle,
+            String templateDescription,
+            int templateSortOrder,
+            boolean templateFeatured,
+            LocalDateTime templatedAt,
+            long authorId,
+            String authorPhone,
+            String authorNickname,
+            String avatarUrl,
+            long likeCount,
+            long commentCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public PostDetail withModerationRecords(List<ModerationRecordRow> records) {
+            return new PostDetail(
+                    id, campusId, placeId, placeName, lng, lat, contentType, body, plainBody, status, category,
+                    rejectReason, images, reviewRequired, riskFlags, mirroredAssets,
+                    externalScripts, externalStylesheets, externalAssets, records, templateEnabled, templateTitle, templateDescription,
+                    templateSortOrder, templateFeatured, templatedAt, authorId, authorPhone, authorNickname, avatarUrl,
+                    likeCount, commentCount, createdAt, updatedAt
+            );
+        }
+    }
+
+    public record UserRow(
+            long id,
+            String phone,
+            String nickname,
+            String avatarUrl,
+            int lycheeCount,
+            boolean disabled,
+            LocalDateTime deletedAt,
+            int tokenVersion,
+            LocalDateTime lastLoginAt,
+            long postCount,
+            long commentCount,
+            long likeCount,
+            long feedbackCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record UserDetail(UserRow user, long aiLycheeSpent) {
+        public long id() { return user.id(); }
+        public String phone() { return user.phone(); }
+        public String nickname() { return user.nickname(); }
+        public String avatarUrl() { return user.avatarUrl(); }
+        public int lycheeCount() { return user.lycheeCount(); }
+        public boolean disabled() { return user.disabled(); }
+        public LocalDateTime deletedAt() { return user.deletedAt(); }
+        public int tokenVersion() { return user.tokenVersion(); }
+        public LocalDateTime lastLoginAt() { return user.lastLoginAt(); }
+        public long postCount() { return user.postCount(); }
+        public long commentCount() { return user.commentCount(); }
+        public long likeCount() { return user.likeCount(); }
+        public long feedbackCount() { return user.feedbackCount(); }
+        public LocalDateTime createdAt() { return user.createdAt(); }
+        public LocalDateTime updatedAt() { return user.updatedAt(); }
+    }
+
+    private record FeedbackNotificationSeed(long userId, String status) {
+    }
+
+    public record FeedbackRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String content,
+            String contact,
+            List<String> imageUrls,
+            String pageLabel,
+            String pageUrl,
+            String status,
+            String handlerNote,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record CommentRow(
+            long id,
+            long postId,
+            Long parentId,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String content,
+            String status,
+            String rejectReason,
+            LocalDateTime moderatedAt,
+            String postStatus,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record ModerationRecordRow(
+            long id,
+            String targetType,
+            Long userId,
+            Long targetId,
+            String targetRef,
+            String serviceCode,
+            String decision,
+            String riskLabels,
+            String reason,
+            String rawResponse,
+            LocalDateTime createdAt
+    ) {
+    }
+
+    public record PlaceRow(
+            long id,
+            String campusId,
+            String placeId,
+            String placeName,
+            String kind,
+            double lng,
+            double lat,
+            boolean enabled,
+            int sortOrder,
+            long postCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record CampusOption(String campusId, String label) {
+    }
+
+    public record PlaceOption(String campusId, String placeId, String placeName) {
+    }
+
+    public record KnowledgeRow(
+            long id,
+            String title,
+            String sourceType,
+            String sourcePath,
+            String sourceUrl,
+            String department,
+            LocalDateTime publishTime,
+            String category,
+            String status,
+            boolean official,
+            boolean desensitized,
+            String summary,
+            long chunkCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record AiUsageRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String requestId,
+            String feature,
+            String status,
+            int amount,
+            int remainingLycheeCount,
+            int promptTokens,
+            int completionTokens,
+            int totalTokens,
+            int cacheHitTokens,
+            int cacheMissTokens,
+            String errorCode,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record HtmlTemplateRow(
+            long id,
+            String campusId,
+            String placeId,
+            String placeName,
+            String templateTitle,
+            String templateDescription,
+            int templateSortOrder,
+            boolean templateFeatured,
+            LocalDateTime templatedAt,
+            String excerpt,
+            long authorId,
+            String authorPhone,
+            String authorNickname,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record HtmlProjectUploadResult(
+            long postId,
+            int fileCount,
+            int uploadedAssetCount,
+            List<String> warnings
+    ) {
+    }
+
+    public record AuditRow(
+            long id,
+            Long actorUserId,
+            String actorPhone,
+            String action,
+            String targetType,
+            Long targetId,
+            String detail,
+            String ipAddress,
+            String userAgent,
+            LocalDateTime createdAt
+    ) {
+    }
+
+    private record PlaceLocation(String campusId, String placeId, double lng, double lat) {
+    }
+}

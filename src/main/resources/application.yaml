@@ -1,0 +1,86 @@
+spring:
+  application:
+    name: lychee-memoir-admin
+  datasource:
+    url: ${ADMIN_DB_URL:jdbc:postgresql://localhost:5432/lychee_memoir}
+    username: ${ADMIN_DB_USERNAME:postgres}
+    password: ${ADMIN_DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      pool-name: lychee-admin-hikari
+      maximum-pool-size: ${ADMIN_DB_MAX_POOL_SIZE:2}
+      minimum-idle: ${ADMIN_DB_MIN_IDLE:1}
+      connection-timeout: 10000
+  thymeleaf:
+    cache: false
+  servlet:
+    multipart:
+      max-file-size: ${ADMIN_MULTIPART_MAX_FILE_SIZE:100MB}
+      max-request-size: ${ADMIN_MULTIPART_MAX_REQUEST_SIZE:100MB}
+
+server:
+  port: ${ADMIN_SERVER_PORT:8090}
+  forward-headers-strategy: native
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+admin:
+  auth:
+    username: ${ADMIN_LOGIN_USERNAME:}
+    allowed-phones: ${ADMIN_ALLOWED_PHONES:}
+    code-length: ${ADMIN_SMS_CODE_LENGTH:6}
+    code-ttl: ${ADMIN_SMS_CODE_TTL:5m}
+    cooldown: ${ADMIN_SMS_COOLDOWN:60s}
+    max-verify-attempts: ${ADMIN_SMS_MAX_VERIFY_ATTEMPTS:5}
+    max-phone-per-day: ${ADMIN_SMS_MAX_PHONE_PER_DAY:20}
+    lock-duration: ${ADMIN_SMS_LOCK_DURATION:10m}
+    fixed-code: ${ADMIN_SMS_FIXED_CODE:}
+  sms:
+    enabled: ${ADMIN_SMS_ENABLED:false}
+    sign-name: ${SMS_SIGN_NAME:}
+    template-code: ${SMS_TEMPLATE_CODE:}
+    aliyun-access-key-id: ${ALIYUN_SMS_ACCESS_KEY_ID:}
+    aliyun-access-key-secret: ${ALIYUN_SMS_ACCESS_KEY_SECRET:}
+    aliyun-endpoint: ${ALIYUN_SMS_ENDPOINT:dysmsapi.aliyuncs.com}
+  storage:
+    oss-endpoint: ${OSS_ENDPOINT:}
+    oss-access-key-id: ${OSS_ACCESS_KEY_ID:}
+    oss-access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+    oss-bucket-name: ${OSS_BUCKET_NAME:}
+    oss-public-base-url: ${OSS_PUBLIC_BASE_URL:}
+    oss-managed-public-base-urls: ${OSS_MANAGED_PUBLIC_BASE_URLS:}
+    oss-cors-auto-configure: ${OSS_CORS_AUTO_CONFIGURE:true}
+    oss-cors-allowed-origins: ${OSS_CORS_ALLOWED_ORIGINS:null,https://lychee-memoir.cn,https://www.lychee-memoir.cn,http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:3000}
+  html-project:
+    upload-author-phone: ${ADMIN_HTML_UPLOAD_AUTHOR_PHONE:}
+  html-cover:
+    enabled: ${ADMIN_HTML_COVER_ENABLED:false}
+    base-url: ${ADMIN_HTML_COVER_BASE_URL:${HTML_COVER_BASE_URL:http://127.0.0.1:8080}}
+    capture-command: ${ADMIN_HTML_COVER_CAPTURE_COMMAND:${HTML_COVER_CAPTURE_COMMAND:node /opt/lychee/tools/html-cover-capture.mjs}}
+    capture-timeout-seconds: ${ADMIN_HTML_COVER_CAPTURE_TIMEOUT_SECONDS:30}
+    viewport-width: ${ADMIN_HTML_COVER_VIEWPORT_WIDTH:1200}
+    viewport-height: ${ADMIN_HTML_COVER_VIEWPORT_HEIGHT:900}
+    wait-after-load-millis: ${ADMIN_HTML_COVER_WAIT_AFTER_LOAD_MILLIS:1500}
+  knowledge-import:
+    api-jar-path: ${ADMIN_IMPORT_API_JAR_PATH:/opt/lychee-memoir-api-0.0.1-SNAPSHOT.jar}
+    runtime-env-path: ${ADMIN_IMPORT_RUNTIME_ENV_PATH:/opt/lychee/runtime.env}
+    excel-path: ${ADMIN_IMPORT_EXCEL_PATH:/opt/lychee/imports/szu_board_20250101_20260522.xlsx}
+    log-path: ${ADMIN_IMPORT_LOG_PATH:/opt/lychee/szu-board-import.log}
+    pid-path: ${ADMIN_IMPORT_PID_PATH:/opt/lychee/szu-board-import.pid}
+    java-bin: ${ADMIN_IMPORT_JAVA_BIN:java}
+    user-health-url: ${ADMIN_IMPORT_USER_HEALTH_URL:http://127.0.0.1:8080/actuator/health}
+    import-port: ${ADMIN_IMPORT_PORT:18080}
+    nice: ${ADMIN_IMPORT_NICE:15}
+    active-processor-count: ${ADMIN_IMPORT_ACTIVE_PROCESSOR_COUNT:1}
+    hikari-max-pool-size: ${ADMIN_IMPORT_HIKARI_MAX_POOL_SIZE:2}
+    doc-delay-ms: ${ADMIN_IMPORT_DOC_DELAY_MS:800}
+    embedding-batch-size: ${ADMIN_IMPORT_EMBEDDING_BATCH_SIZE:5}
+    embedding-batch-delay-ms: ${ADMIN_IMPORT_EMBEDDING_BATCH_DELAY_MS:2000}
+    embedding-max-chunks-per-run: ${ADMIN_IMPORT_EMBEDDING_MAX_CHUNKS_PER_RUN:0}

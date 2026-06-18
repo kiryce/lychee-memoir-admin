@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('机器审核')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('机器审核')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/moderation}" method="get">
+      <select name="target_type">
+        <option value="">全部类型</option>
+        <option th:each="type : ${targetTypes}" th:value="${type}" th:text="${type}" th:selected="${type == targetType}"></option>
+      </select>
+      <select name="decision">
+        <option value="">全部结果</option>
+        <option th:each="item : ${decisions}" th:value="${item}" th:text="${item}" th:selected="${item == decision}"></option>
+      </select>
+      <input name="keyword" placeholder="URL / 标签 / 原因 / 用户" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+
+    <table>
+      <thead>
+      <tr>
+        <th>ID</th>
+        <th>类型</th>
+        <th>目标</th>
+        <th>预览</th>
+        <th>结果</th>
+        <th>标签 / 原因</th>
+        <th>时间</th>
+        <th>操作</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr th:each="record : ${records.items}">
+        <td th:text="${record.id}"></td>
+        <td th:text="${record.targetType}"></td>
+        <td>
+          <div>用户：<span th:text="${record.userId} ?: '-'"></span></div>
+          <div>目标：<span th:text="${record.targetId} ?: '-'"></span></div>
+          <div class="muted break" th:if="${record.targetRef}" th:text="${record.targetRef}"></div>
+        </td>
+        <td>
+          <a class="thumb small" th:if="${record.targetRef}" th:href="${record.targetRef}" target="_blank" rel="noreferrer">
+            <img th:src="${record.targetRef}" alt="审核图片">
+          </a>
+          <span class="muted" th:unless="${record.targetRef}">文本</span>
+        </td>
+        <td>
+          <span th:class="'badge ' + ${#strings.toLowerCase(record.decision)}" th:text="${record.decision}"></span>
+          <div class="muted" th:text="${record.serviceCode}"></div>
+        </td>
+        <td>
+          <div th:if="${record.riskLabels}" th:text="${record.riskLabels}"></div>
+          <div class="muted" th:if="${record.reason}" th:text="${record.reason}"></div>
+        </td>
+        <td th:text="${#temporals.format(record.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></td>
+        <td class="actions">
+          <a class="button secondary" th:if="${(record.targetType == 'POST' or record.targetType == 'POST_IMAGE') and record.targetId != null}"
+             th:href="@{/posts/{id}(id=${record.targetId})}">帖子</a>
+          <a class="button secondary" th:if="${(record.targetType == 'USER_PROFILE' or record.targetType == 'AVATAR') and record.userId != null}"
+             th:href="@{/users/{id}(id=${record.userId})}">用户</a>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${records}, '/moderation')}"></div>
+  </main>
+</div>
+</body>
+</html>

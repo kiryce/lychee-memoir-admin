@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('评论管理')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('评论管理')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/comments}" method="get">
+      <input name="post_id" placeholder="帖子 ID" th:value="${postId}">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="item : ${statuses}" th:value="${item}" th:text="${item}" th:selected="${item == status}"></option>
+      </select>
+      <input name="keyword" placeholder="评论内容、用户" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>评论</th><th>状态</th><th>用户</th><th>帖子</th><th>时间</th><th>操作</th></tr></thead>
+      <tbody>
+      <tr th:each="comment : ${comments.items}">
+        <td th:text="${comment.id}"></td>
+        <td>
+          <div th:text="${comment.content}"></div>
+          <div class="muted" th:if="${comment.parentId}" th:text="'回复评论 #' + ${comment.parentId}"></div>
+          <div class="muted" th:if="${comment.rejectReason}" th:text="'拒绝原因：' + ${comment.rejectReason}"></div>
+        </td>
+        <td>
+          <span th:class="'badge ' + ${#strings.toLowerCase(comment.status)}" th:text="${comment.status}"></span>
+          <div class="muted" th:if="${comment.moderatedAt}" th:text="${#temporals.format(comment.moderatedAt, 'yyyy-MM-dd HH:mm')}"></div>
+        </td>
+        <td><a th:href="@{/users/{id}(id=${comment.userId})}" th:text="${comment.userNickname ?: comment.userPhone}"></a></td>
+        <td><a th:href="@{/posts/{id}(id=${comment.postId})}" th:text="'#' + ${comment.postId}"></a> <span class="badge" th:text="${comment.postStatus}"></span></td>
+        <td th:text="${#temporals.format(comment.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td>
+          <form th:if="${comment.status != 'APPROVED' && comment.status != 'DELETED'}" th:action="@{/comments/{id}/approve(id=${comment.id})}" method="post">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <button type="submit">通过</button>
+          </form>
+          <form th:if="${comment.status != 'REJECTED' && comment.status != 'DELETED'}" th:action="@{/comments/{id}/reject(id=${comment.id})}" method="post">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <input name="reason" placeholder="拒绝原因" required>
+            <button class="secondary" type="submit">拒绝</button>
+          </form>
+          <form th:action="@{/comments/{id}/delete(id=${comment.id})}" method="post">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <button class="danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${comments}, '/comments')}"></div>
+  </main>
+</div>
+</body>
+</html>

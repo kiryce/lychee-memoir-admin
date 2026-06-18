@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('AI 使用记录')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('AI 使用记录')}"></div>
+    <form class="filters" th:action="@{/ai-usages}" method="get">
+      <input name="keyword" placeholder="用户、request_id、功能" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>用户</th><th>功能</th><th>状态</th><th>扣费</th><th>Token</th><th>Request</th><th>时间</th></tr></thead>
+      <tbody>
+      <tr th:each="usage : ${usages.items}">
+        <td th:text="${usage.id}"></td>
+        <td><a th:href="@{/users/{id}(id=${usage.userId})}" th:text="${usage.userNickname ?: usage.userPhone}"></a></td>
+        <td th:text="${usage.feature}"></td>
+        <td><span class="badge" th:text="${usage.status}"></span><div class="muted" th:text="${usage.errorCode}"></div></td>
+        <td><span th:text="${usage.amount}"></span>，余额 <span th:text="${usage.remainingLycheeCount}"></span></td>
+        <td><span th:text="${usage.totalTokens}"></span> = <span th:text="${usage.promptTokens}"></span> + <span th:text="${usage.completionTokens}"></span></td>
+        <td class="muted" th:text="${usage.requestId}"></td>
+        <td th:text="${#temporals.format(usage.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${usages}, '/ai-usages')}"></div>
+  </main>
+</div>
+</body>
+</html>

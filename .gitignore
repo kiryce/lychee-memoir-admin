@@ -1,0 +1,17 @@
+target/
+logs/
+*.log
+*.pid
+
+.DS_Store
+**/.DS_Store
+
+.env
+.env.*
+!.env.example
+runtime.env
+
+*.pem
+*.key
+*.p12
+*.jks

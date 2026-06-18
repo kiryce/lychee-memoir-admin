@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('审计日志')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('审计日志')}"></div>
+    <form class="filters" th:action="@{/audit-logs}" method="get">
+      <input name="keyword" placeholder="管理员、动作、对象、详情" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>管理员</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th><th>时间</th></tr></thead>
+      <tbody>
+      <tr th:each="log : ${logs.items}">
+        <td th:text="${log.id}"></td>
+        <td th:text="${log.actorPhone ?: '-'}"></td>
+        <td th:text="${log.action}"></td>
+        <td><span th:text="${log.targetType}"></span> #<span th:text="${log.targetId ?: '-'}"></span></td>
+        <td class="muted" th:text="${log.detail}"></td>
+        <td th:text="${log.ipAddress}"></td>
+        <td th:text="${#temporals.format(log.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${logs}, '/audit-logs')}"></div>
+  </main>
+</div>
+</body>
+</html>

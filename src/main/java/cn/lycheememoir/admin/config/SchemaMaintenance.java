@@ -1,0 +1,314 @@
+package cn.lycheememoir.admin.config;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+@Component
+public class SchemaMaintenance implements ApplicationRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(SchemaMaintenance.class);
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public SchemaMaintenance(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Override
+    public void run(ApplicationArguments args) {
+        ensureSupportTables();
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.admin_audit_log_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.admin_audit_log (
+                    id bigint NOT NULL DEFAULT nextval('public.admin_audit_log_id_seq'::regclass),
+                    actor_user_id bigint,
+                    actor_phone varchar(20),
+                    action varchar(64) NOT NULL,
+                    target_type varchar(64) NOT NULL,
+                    target_id bigint,
+                    detail text,
+                    ip_address varchar(128),
+                    user_agent varchar(500),
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_admin_audit_log PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS actor_user_id bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS actor_phone varchar(20)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS action varchar(64) NOT NULL DEFAULT 'UNKNOWN'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS target_type varchar(64) NOT NULL DEFAULT 'unknown'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS target_id bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS detail text");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS ip_address varchar(128)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS user_agent varchar(500)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_log_created ON public.admin_audit_log(created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_log_actor_created ON public.admin_audit_log(actor_phone, created_at DESC)");
+        ensureHtmlTemplateColumns();
+        ensurePostUpdateSubmissionSchema();
+        log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensurePostUpdateSubmissionSchema() {
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.agent_html_draft_session ADD COLUMN IF NOT EXISTS target_post_id bigint");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.post_update_submission_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.post_update_submission (
+                    id bigint NOT NULL DEFAULT nextval('public.post_update_submission_id_seq'::regclass),
+                    post_id bigint NOT NULL,
+                    author_user_id bigint NOT NULL,
+                    session_id bigint NOT NULL,
+                    revision_id bigint NOT NULL,
+                    revision_no integer NOT NULL,
+                    campus_id varchar(64) NOT NULL,
+                    place_id varchar(128) NOT NULL,
+                    category varchar(32) NOT NULL DEFAULT 'OTHER',
+                    plain_body_snapshot text,
+                    status varchar(20) NOT NULL DEFAULT 'PENDING',
+                    reject_reason text,
+                    reviewed_at timestamp,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_post_update_submission PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_update_submission_status_updated ON public.post_update_submission(status, updated_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_update_submission_post_status ON public.post_update_submission(post_id, status)");
+        jdbcTemplate.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uk_post_update_submission_pending
+                ON public.post_update_submission(post_id, author_user_id)
+                WHERE status = 'PENDING'
+                """);
+    }
+
+    private void ensureHtmlTemplateColumns() {
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_enabled boolean NOT NULL DEFAULT false");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_title varchar(120)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_description varchar(500)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_sort_order integer NOT NULL DEFAULT 0");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_featured boolean NOT NULL DEFAULT false");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS templated_at timestamp");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS review_required boolean NOT NULL DEFAULT false");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS risk_flags jsonb NOT NULL DEFAULT '[]'::jsonb");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS external_assets_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET template_enabled = false WHERE template_enabled IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET template_sort_order = 0 WHERE template_sort_order IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET template_featured = false WHERE template_featured IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET review_required = false WHERE review_required IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET risk_flags = '[]'::jsonb WHERE risk_flags IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET external_assets_snapshot = '[]'::jsonb WHERE external_assets_snapshot IS NULL");
+        jdbcTemplate.execute("""
+                UPDATE public.alumni_post
+                SET template_enabled = false
+                WHERE template_enabled = true
+                  AND (content_type <> 'HTML' OR status <> 'APPROVED')
+                """);
+        jdbcTemplate.execute("""
+                CREATE INDEX IF NOT EXISTS idx_alumni_post_html_template
+                ON public.alumni_post(template_featured DESC, template_sort_order ASC, templated_at DESC)
+                WHERE template_enabled = true
+                  AND content_type = 'HTML'
+                  AND status = 'APPROVED'
+                """);
+    }
+
+    private void ensureSupportTables() {
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.post_comment_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.post_comment (
+                    id bigint NOT NULL DEFAULT nextval('public.post_comment_id_seq'::regclass),
+                    post_id bigint NOT NULL,
+                    user_id bigint NOT NULL,
+                    parent_id bigint,
+                    reply_to_user_id bigint,
+                    content text NOT NULL,
+                    status varchar(20) NOT NULL DEFAULT 'APPROVED',
+                    reject_reason text,
+                    moderated_at timestamp,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_post_comment PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.post_comment ADD COLUMN IF NOT EXISTS status varchar(20) NOT NULL DEFAULT 'APPROVED'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.post_comment ADD COLUMN IF NOT EXISTS reject_reason text");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.post_comment ADD COLUMN IF NOT EXISTS moderated_at timestamp");
+        jdbcTemplate.execute("UPDATE public.post_comment SET status = 'APPROVED' WHERE status IS NULL");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_comment_post_created ON public.post_comment(post_id, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_comment_user_created ON public.post_comment(user_id, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_comment_status_created ON public.post_comment(status, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_comment_post_status_created ON public.post_comment(post_id, status, created_at DESC)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.post_like_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.post_like (
+                    id bigint NOT NULL DEFAULT nextval('public.post_like_id_seq'::regclass),
+                    post_id bigint NOT NULL,
+                    user_id bigint NOT NULL,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_post_like PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_post_like_post_user ON public.post_like(post_id, user_id)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.campus_place_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.campus_place (
+                    id bigint NOT NULL DEFAULT nextval('public.campus_place_id_seq'::regclass),
+                    campus_id varchar(64) NOT NULL,
+                    place_id varchar(128) NOT NULL,
+                    place_name varchar(100) NOT NULL,
+                    kind varchar(32) NOT NULL DEFAULT 'poi',
+                    lng double precision NOT NULL,
+                    lat double precision NOT NULL,
+                    enabled boolean NOT NULL DEFAULT true,
+                    sort_order integer NOT NULL DEFAULT 0,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_campus_place PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_campus_place_campus_place_id ON public.campus_place(campus_id, place_id)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.user_feedback_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.user_feedback (
+                    id bigint NOT NULL DEFAULT nextval('public.user_feedback_id_seq'::regclass),
+                    user_id bigint NOT NULL,
+                    content text NOT NULL,
+                    contact varchar(255),
+                    image_urls jsonb NOT NULL DEFAULT '[]'::jsonb,
+                    page_label varchar(255),
+                    page_url varchar(1000),
+                    status varchar(32) NOT NULL DEFAULT 'OPEN',
+                    handler_note text,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_user_feedback PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_feedback_status_created ON public.user_feedback(status, created_at DESC)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.user_notification_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.user_notification (
+                    id bigint NOT NULL DEFAULT nextval('public.user_notification_id_seq'::regclass),
+                    recipient_user_id bigint NOT NULL,
+                    actor_user_id bigint NOT NULL,
+                    type varchar(32) NOT NULL,
+                    post_id bigint,
+                    comment_id bigint,
+                    feedback_id bigint,
+                    source_type varchar(32) NOT NULL,
+                    source_id bigint NOT NULL,
+                    title varchar(120) NOT NULL,
+                    content varchar(500) NOT NULL,
+                    read_at timestamp,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_user_notification PRIMARY KEY (id),
+                    CONSTRAINT uk_user_notification_source UNIQUE (recipient_user_id, type, source_type, source_id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_notification ADD COLUMN IF NOT EXISTS feedback_id bigint");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_notification_recipient_read_created ON public.user_notification(recipient_user_id, read_at, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_notification_recipient_created ON public.user_notification(recipient_user_id, created_at DESC)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.ai_usage_ledger_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.ai_usage_ledger (
+                    id bigint NOT NULL DEFAULT nextval('public.ai_usage_ledger_id_seq'::regclass),
+                    user_id bigint NOT NULL,
+                    request_id varchar(96),
+                    feature varchar(32) NOT NULL DEFAULT 'AGENT_CHAT',
+                    status varchar(16) NOT NULL DEFAULT 'PENDING',
+                    amount integer NOT NULL DEFAULT 1,
+                    remaining_lychee_count integer NOT NULL DEFAULT 0,
+                    prompt_tokens integer NOT NULL DEFAULT 0,
+                    completion_tokens integer NOT NULL DEFAULT 0,
+                    total_tokens integer NOT NULL DEFAULT 0,
+                    cache_hit_tokens integer NOT NULL DEFAULT 0,
+                    cache_miss_tokens integer NOT NULL DEFAULT 0,
+                    error_code varchar(64),
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_ai_usage_ledger PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_ledger_user_created ON public.ai_usage_ledger(user_id, created_at DESC)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.knowledge_document_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.knowledge_document (
+                    id bigint NOT NULL DEFAULT nextval('public.knowledge_document_id_seq'::regclass),
+                    title varchar(500) NOT NULL,
+                    source_path varchar(1000) NOT NULL,
+                    source_url varchar(1000),
+                    source_type varchar(64) NOT NULL DEFAULT 'gongwentong',
+                    department varchar(200),
+                    publish_time timestamp,
+                    category varchar(64) NOT NULL DEFAULT 'OFFICIAL_NOTICE',
+                    status varchar(32) NOT NULL DEFAULT 'ACTIVE',
+                    official boolean NOT NULL DEFAULT true,
+                    desensitized boolean NOT NULL DEFAULT false,
+                    summary text,
+                    raw_text text,
+                    clean_text text,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_knowledge_document PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_knowledge_document_source_path ON public.knowledge_document(source_path)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.knowledge_chunk_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.knowledge_chunk (
+                    id bigint NOT NULL DEFAULT nextval('public.knowledge_chunk_id_seq'::regclass),
+                    document_id bigint NOT NULL,
+                    chunk_index integer NOT NULL DEFAULT 0,
+                    section_title varchar(500),
+                    content text NOT NULL,
+                    token_count integer NOT NULL DEFAULT 0,
+                    keywords text,
+                    campus_id varchar(64) NOT NULL DEFAULT 'szu',
+                    department varchar(200),
+                    publish_time timestamp,
+                    category varchar(64) NOT NULL DEFAULT 'OFFICIAL_NOTICE',
+                    status varchar(32) NOT NULL DEFAULT 'ACTIVE',
+                    sensitive_level varchar(32) NOT NULL DEFAULT 'PUBLIC',
+                    embedding_indexed boolean NOT NULL DEFAULT false,
+                    opensearch_indexed boolean NOT NULL DEFAULT false,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_knowledge_chunk PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_knowledge_chunk_document ON public.knowledge_chunk(document_id)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.content_moderation_record_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.content_moderation_record (
+                    id bigint NOT NULL DEFAULT nextval('public.content_moderation_record_id_seq'::regclass),
+                    target_type varchar(32) NOT NULL,
+                    user_id bigint,
+                    target_id bigint,
+                    target_url varchar(1000),
+                    provider varchar(64) NOT NULL DEFAULT 'aliyun-green',
+                    service_code varchar(128) NOT NULL,
+                    decision varchar(16) NOT NULL,
+                    risk_labels text,
+                    reason text,
+                    raw_response text,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_content_moderation_record PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.content_moderation_record ADD COLUMN IF NOT EXISTS target_url varchar(1000)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.content_moderation_record ADD COLUMN IF NOT EXISTS provider varchar(64) NOT NULL DEFAULT 'aliyun-green'");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_content_moderation_record_target ON public.content_moderation_record(target_type, target_id, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_content_moderation_record_user_created ON public.content_moderation_record(user_id, created_at DESC)");
+    }
+}

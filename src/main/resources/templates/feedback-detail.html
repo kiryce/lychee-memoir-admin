@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('反馈详情')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('反馈详情')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <section class="detail-grid">
+      <div class="card">
+        <h2>反馈内容</h2>
+        <p>ID：<span th:text="${feedback.id}"></span></p>
+        <p>用户：<a th:href="@{/users/{id}(id=${feedback.userId})}" th:text="${feedback.userNickname ?: feedback.userPhone}"></a></p>
+        <p>联系方式：<span th:text="${feedback.contact ?: '-'}"></span></p>
+        <p>页面：<span th:text="${feedback.pageLabel ?: '-'}"></span></p>
+        <p>页面 URL：<a th:if="${feedback.pageUrl}" th:href="${feedback.pageUrl}" target="_blank" rel="noreferrer" th:text="${feedback.pageUrl}"></a></p>
+        <div th:if="${!#lists.isEmpty(feedback.imageUrls)}">
+          <p>截图：</p>
+          <div class="thumbs">
+            <a class="thumb" th:each="image : ${feedback.imageUrls}" th:href="${image}" target="_blank" rel="noreferrer">
+              <img th:src="${image}" alt="反馈截图">
+            </a>
+          </div>
+        </div>
+        <p>提交时间：<span th:text="${#temporals.format(feedback.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
+        <div class="pre" th:text="${feedback.content}"></div>
+      </div>
+      <div class="card">
+        <h2>处理</h2>
+        <form th:action="@{/feedback/{id}/status(id=${feedback.id})}" method="post">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <label>状态</label>
+          <select name="status">
+            <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == feedback.status}"></option>
+          </select>
+          <label>处理备注</label>
+          <textarea name="handler_note" th:text="${feedback.handlerNote}"></textarea>
+          <button type="submit">保存处理结果</button>
+        </form>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

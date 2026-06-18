@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('HTML 内容预览')}"></head>
+<body>
+<div class="preview-page">
+  <div class="preview-toolbar">
+    <div>
+      <strong th:text="'帖子 #' + ${post.id}">帖子</strong>
+      <span class="muted" th:text="${post.placeName ?: post.placeId}"></span>
+    </div>
+    <a class="button secondary" th:href="@{/posts/{id}(id=${post.id})}">返回帖子详情</a>
+  </div>
+  <div th:if="${post.contentType == 'HTML'}">
+    <iframe id="htmlPreviewFull" class="preview-frame full" sandbox="allow-scripts allow-popups"></iframe>
+    <textarea id="htmlBody" hidden th:text="${post.body}"></textarea>
+    <section class="card" th:if="${!#lists.isEmpty(post.externalScripts)}">
+      <h2>第三方 JS</h2>
+      <div class="pre muted" th:each="script : ${post.externalScripts}" th:text="${script}"></div>
+    </section>
+    <section class="card" th:if="${!#lists.isEmpty(post.externalStylesheets)}">
+      <h2>第三方 CSS</h2>
+      <div class="pre muted" th:each="stylesheet : ${post.externalStylesheets}" th:text="${stylesheet}"></div>
+    </section>
+    <section class="card" th:if="${!#lists.isEmpty(post.externalAssets)}">
+      <h2>外部资源</h2>
+      <div class="pre muted" th:each="asset : ${post.externalAssets}" th:text="${asset}"></div>
+    </section>
+    <section class="card" th:if="${!#lists.isEmpty(post.mirroredAssets)}">
+      <h2>镜像资源与重点审查</h2>
+      <div class="pre muted" th:each="asset : ${post.mirroredAssets}">
+        <div th:text="'类型：' + ${asset.resourceType} + ' / 状态：' + ${asset.status}"></div>
+        <div th:text="'原地址：' + ${asset.originalUrl}"></div>
+        <div th:if="${asset.ossUrl}" th:text="'OSS：' + ${asset.ossUrl}"></div>
+        <div th:if="${!#lists.isEmpty(asset.riskFlags)}" th:text="'风险：' + ${asset.riskFlags}"></div>
+        <div th:if="${asset.errorMessage}" th:text="'说明：' + ${asset.errorMessage}"></div>
+      </div>
+    </section>
+  </div>
+  <div th:if="${post.contentType != 'HTML'}" class="card">
+    <p>这个帖子不是 HTML 内容。</p>
+  </div>
+</div>
+<script>
+  const htmlBody = document.getElementById('htmlBody');
+  const frame = document.getElementById('htmlPreviewFull');
+  if (htmlBody && frame) {
+    frame.srcdoc = '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<style>body{margin:0;overflow-wrap:anywhere;}img{max-width:100%;height:auto;}</style>' +
+      '</head><body>' + htmlBody.value + '</body></html>';
+  }
+</script>
+</body>
+</html>

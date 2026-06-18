@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('帖子更新审核')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('帖子更新审核')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/post-updates}" method="get">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option value="PENDING" th:selected="${status == 'PENDING'}">PENDING</option>
+        <option value="APPROVED" th:selected="${status == 'APPROVED'}">APPROVED</option>
+        <option value="REJECTED" th:selected="${status == 'REJECTED'}">REJECTED</option>
+      </select>
+      <input name="post_id" placeholder="帖子 ID" th:value="${postId}">
+      <button type="submit">筛选</button>
+    </form>
+    <table>
+      <thead>
+      <tr><th>ID</th><th>原帖</th><th>作者</th><th>版本</th><th>内容</th><th>状态</th><th>时间</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+      <tr th:each="item : ${updates.items}">
+        <td th:text="${item.id}"></td>
+        <td><a th:href="@{/posts/{id}(id=${item.postId})}" th:text="'#' + ${item.postId}"></a></td>
+        <td th:text="${item.authorNickname ?: item.authorPhone}"></td>
+        <td th:text="'rev ' + ${item.revisionNo}"></td>
+        <td class="muted" th:text="${item.plainBodySnapshot}"></td>
+        <td><span th:class="'badge ' + ${#strings.toLowerCase(item.status)}" th:text="${item.status}"></span></td>
+        <td th:text="${#temporals.format(item.updatedAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td><a class="button secondary" th:href="@{/post-updates/{id}(id=${item.id})}">查看</a></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${updates}, '/post-updates')}"></div>
+  </main>
+</div>
+</body>
+</html>

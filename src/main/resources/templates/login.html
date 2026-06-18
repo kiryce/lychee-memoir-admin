@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理员登录</title>
+  <link rel="stylesheet" th:href="@{/css/admin.css}">
+</head>
+<body class="login-page">
+<main class="login-card">
+  <h1>荔枝回忆录管理后台</h1>
+  <p class="muted">管理员身份验证</p>
+  <div class="alert ok" th:if="${message}" th:text="${message}"></div>
+  <div class="alert error" th:if="${error}" th:text="${error}"></div>
+
+  <form th:action="@{/login/verify}" method="post">
+    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+    <label>管理员账号</label>
+    <input name="username" autocomplete="username" th:value="${inputUsername}" required>
+    <label>管理员手机号</label>
+    <input name="phone" inputmode="numeric" autocomplete="tel" th:value="${inputPhone}" required>
+    <label>验证码</label>
+    <input name="code" inputmode="numeric" maxlength="4" autocomplete="one-time-code">
+    <div class="actions login-actions">
+      <button type="submit" th:formaction="@{/login/send-code}" formnovalidate>发送验证码</button>
+      <button type="submit">登录后台</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>

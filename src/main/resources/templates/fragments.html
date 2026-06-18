@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:fragment="head(title)">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="${title} + ' - 荔枝管理后台'">荔枝管理后台</title>
+  <link rel="stylesheet" th:href="@{/css/admin.css}">
+</head>
+<body>
+<aside class="sidebar" th:fragment="sidebar">
+  <div class="brand">荔枝管理后台</div>
+  <nav class="nav">
+    <a th:href="@{/dashboard}">仪表盘</a>
+    <a th:href="@{/posts(status='PENDING')}">帖子审核</a>
+    <a th:href="@{/post-updates(status='PENDING')}">帖子更新审核</a>
+    <a th:href="@{/users}">用户管理</a>
+    <a th:href="@{/feedback(status='OPEN')}">用户反馈</a>
+    <a th:href="@{/comments}">评论管理</a>
+    <a th:href="@{/moderation(decision='REVIEW')}">机器审核</a>
+    <a th:href="@{/places}">地图地点</a>
+    <a th:href="@{/knowledge/documents}">知识库</a>
+    <a th:href="@{/knowledge/import}">公文通导入</a>
+    <a th:href="@{/html-templates}">HTML 模板</a>
+    <a th:href="@{/html-projects/upload}">上传 HTML</a>
+    <a th:href="@{/ai-usages}">AI 使用记录</a>
+    <a th:href="@{/audit-logs}">审计日志</a>
+  </nav>
+</aside>
+<div class="topbar" th:fragment="topbar(title)">
+  <h1 th:text="${title}">页面</h1>
+  <form class="logout" th:action="@{/logout}" method="post">
+    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+    <button class="secondary" type="submit">退出登录</button>
+  </form>
+</div>
+<div th:fragment="flashes">
+  <div class="alert ok" th:if="${message}" th:text="${message}"></div>
+  <div class="alert error" th:if="${error}" th:text="${error}"></div>
+</div>
+<div class="pagination" th:fragment="pager(pageResult, basePath)">
+  <span class="muted">总数 <span th:text="${pageResult.total}">0</span>，第 <span th:text="${pageResult.page + 1}">1</span> / <span th:text="${pageResult.totalPages}">1</span> 页</span>
+  <a class="button secondary" th:if="${pageResult.page > 0}" th:href="@{${basePath}(page=${pageResult.page - 1},size=${pageResult.size})}">上一页</a>
+  <a class="button secondary" th:if="${pageResult.page + 1 < pageResult.totalPages}" th:href="@{${basePath}(page=${pageResult.page + 1},size=${pageResult.size})}">下一页</a>
+</div>
+</body>
+</html>

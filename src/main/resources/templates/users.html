@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('用户管理')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('用户管理')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/users}" method="get">
+      <input name="keyword" placeholder="手机号、昵称、ID" th:value="${keyword}">
+      <select name="disabled">
+        <option value="">全部状态</option>
+        <option value="false" th:selected="${disabled == false}">正常</option>
+        <option value="true" th:selected="${disabled == true}">已封禁</option>
+      </select>
+      <label><input type="checkbox" name="include_deleted" value="true" th:checked="${includeDeleted}"> 包含已删除</label>
+      <button type="submit">筛选</button>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>用户</th><th>状态</th><th>荔枝</th><th>内容数据</th><th>登录</th><th>创建时间</th><th>操作</th></tr></thead>
+      <tbody>
+      <tr th:each="user : ${users.items}">
+        <td th:text="${user.id}"></td>
+        <td>
+          <img class="avatar small" th:if="${user.avatarUrl}" th:src="${user.avatarUrl}" alt="">
+          <span th:text="${user.nickname ?: '-'}"></span>
+          <div class="muted" th:text="${user.phone}"></div>
+        </td>
+        <td><span th:class="'badge ' + (${user.disabled} ? 'deleted' : 'approved')" th:text="${user.disabled ? '已封禁' : '正常'}"></span></td>
+        <td th:text="${user.lycheeCount}"></td>
+        <td><span th:text="${user.postCount}"></span> 帖 / <span th:text="${user.commentCount}"></span> 评 / <span th:text="${user.likeCount}"></span> 赞 / <span th:text="${user.feedbackCount}"></span> 反馈</td>
+        <td th:text="${user.lastLoginAt == null ? '-' : #temporals.format(user.lastLoginAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td th:text="${#temporals.format(user.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td><a class="button secondary" th:href="@{/users/{id}(id=${user.id})}">查看</a></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${users}, '/users')}"></div>
+  </main>
+</div>
+</body>
+</html>
