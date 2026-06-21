@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('活动报名')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('活动报名')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/activity/registrations}" method="get">
+      <select name="participation_mode">
+        <option value="">全部参赛方式</option>
+        <option th:each="mode : ${modes}" th:value="${mode}" th:text="${mode}" th:selected="${mode == participationMode}"></option>
+      </select>
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == status}"></option>
+      </select>
+      <input name="keyword" placeholder="昵称、微信、想法、用户" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/activity}">活动配置</a>
+      <a class="button secondary" th:href="@{/activity/submissions}">投稿管理</a>
+    </form>
+    <table>
+      <thead>
+      <tr><th>ID</th><th>报名用户</th><th>报名信息</th><th>状态</th><th>队伍</th><th>时间</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+      <tr th:each="item : ${registrations.items}">
+        <td th:text="${item.id}"></td>
+        <td>
+          <a th:href="@{/users/{id}(id=${item.userId})}" th:text="${item.userNickname ?: item.userPhone}"></a>
+          <div class="muted" th:text="${item.userPhone}"></div>
+        </td>
+        <td>
+          <div><strong th:text="${item.nickname}"></strong> <span class="badge" th:text="${item.participationMode}"></span></div>
+          <div class="muted" th:text="'微信：' + ${item.wechat}"></div>
+          <div class="pre muted" th:text="${item.projectIdea}"></div>
+          <div class="pre" th:if="${item.adminNote}" th:text="'备注：' + ${item.adminNote}"></div>
+        </td>
+        <td><span th:class="'badge ' + ${#strings.toLowerCase(item.status)}" th:text="${item.status}"></span></td>
+        <td th:text="${item.teamNo ?: '-'}"></td>
+        <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td>
+          <form th:action="@{/activity/registrations/{id}(id=${item.id})}" method="post" class="compact-form">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <input name="nickname" th:value="${item.nickname}" placeholder="昵称">
+            <input name="wechat" th:value="${item.wechat}" placeholder="微信">
+            <select name="participation_mode">
+              <option th:each="mode : ${modes}" th:value="${mode}" th:text="${mode}" th:selected="${mode == item.participationMode}"></option>
+            </select>
+            <select name="status">
+              <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == item.status}"></option>
+            </select>
+            <textarea name="project_idea" placeholder="项目想法" th:text="${item.projectIdea}"></textarea>
+            <textarea name="admin_note" placeholder="管理员备注" th:text="${item.adminNote}"></textarea>
+            <button type="submit">保存</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${registrations}, '/activity/registrations')}"></div>
+  </main>
+</div>
+</body>
+</html>

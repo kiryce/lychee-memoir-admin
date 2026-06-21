@@ -15,8 +15,7 @@
       <input name="campus_id" placeholder="校区 szu/yuehai/lihu" th:value="${campusId}">
       <select name="content_type">
         <option value="">全部内容类型</option>
-        <option value="TEXT" th:selected="${contentType == 'TEXT'}">TEXT</option>
-        <option value="HTML" th:selected="${contentType == 'HTML'}">HTML</option>
+        <option th:each="type : ${contentTypes}" th:value="${type}" th:text="${type}" th:selected="${type == contentType}"></option>
       </select>
       <select name="template">
         <option value="">全部模板状态</option>
@@ -35,6 +34,10 @@
         <td th:text="${post.id}"></td>
         <td>
           <div><span class="badge" th:text="${post.contentType}"></span> <span th:text="${post.category}"></span> <span class="badge active" th:if="${post.templateEnabled}">模板</span></div>
+          <div th:if="${post.contentType == 'AI_TOOL'}">
+            <span class="badge active" th:text="${post.aiToolCategory ?: 'AI_TOOL'}"></span>
+            <span th:text="${post.aiToolTitle ?: post.aiToolId}"></span>
+          </div>
           <div class="muted" th:text="${post.excerpt}"></div>
         </td>
         <td><a th:href="@{/users/{id}(id=${post.authorId})}" th:text="${post.authorNickname ?: post.authorPhone}"></a></td>

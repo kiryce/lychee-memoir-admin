@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('活动投稿')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('活动投稿')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/activity/submissions}" method="get">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == status}"></option>
+      </select>
+      <select name="source_type">
+        <option value="">全部来源</option>
+        <option th:each="source : ${sourceTypes}" th:value="${source}" th:text="${source}" th:selected="${source == sourceType}"></option>
+      </select>
+      <select name="award_only">
+        <option value="false" th:selected="${awardOnly == false}">全部作品</option>
+        <option value="true" th:selected="${awardOnly == true}">仅获奖作品</option>
+      </select>
+      <input name="keyword" placeholder="标题、摘要、作者、工具名" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/activity}">活动配置</a>
+      <a class="button secondary" th:href="@{/activity/awards}">奖项管理</a>
+    </form>
+    <table>
+      <thead>
+      <tr><th>ID</th><th>作品</th><th>作者</th><th>状态</th><th>数据</th><th>时间</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+      <tr th:each="item : ${submissions.items}">
+        <td th:text="${item.id}"></td>
+        <td>
+          <div>
+            <span class="badge" th:text="${item.contentType}"></span>
+            <span class="badge active" th:if="${item.aiToolCategory}" th:text="${item.aiToolCategory}"></span>
+            <strong th:text="${item.title ?: item.aiToolTitle ?: '未命名作品'}"></strong>
+          </div>
+          <div class="muted" th:text="${item.excerpt}"></div>
+          <div class="muted">
+            帖子 <a th:href="@{/posts/{id}(id=${item.postId})}" th:text="${item.postId}"></a>
+            / 状态 <span th:text="${item.postStatus}"></span>
+            <a th:if="${item.renderUrl()}" th:href="${item.renderUrl()}" target="_blank" rel="noreferrer">预览</a>
+          </div>
+          <div th:if="${item.awardId}">
+            <span class="badge active">获奖</span>
+            <span th:text="${item.awardRank == null ? '' : '#' + item.awardRank}"></span>
+            <span th:text="${item.awardTitle}"></span>
+          </div>
+        </td>
+        <td>
+          <a th:href="@{/users/{id}(id=${item.userId})}" th:text="${item.userNickname ?: item.userPhone}"></a>
+          <div class="muted" th:text="${item.userPhone}"></div>
+        </td>
+        <td><span th:class="'badge ' + ${#strings.toLowerCase(item.status)}" th:text="${item.status}"></span></td>
+        <td>
+          <div><span th:text="${item.voteCount}"></span> 票</div>
+          <div th:text="${item.featuredSynced ? '已同步精选' : '未同步精选'}"></div>
+        </td>
+        <td th:text="${#temporals.format(item.submittedAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td>
+          <div class="actions">
+            <form th:action="@{/activity/submissions/{id}/approve(id=${item.id})}" method="post">
+              <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+              <button type="submit">通过</button>
+            </form>
+            <form th:action="@{/activity/submissions/{id}/reject(id=${item.id})}" method="post">
+              <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+              <input name="reason" placeholder="拒绝原因">
+              <button class="secondary" type="submit">拒绝</button>
+            </form>
+          </div>
+          <form th:action="@{/activity/submissions/{id}/update(id=${item.id})}" method="post" class="compact-form">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <select name="status">
+              <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == item.status}"></option>
+            </select>
+            <input name="title" th:value="${item.title}" placeholder="标题">
+            <textarea name="excerpt" placeholder="摘要" th:text="${item.excerpt}"></textarea>
+            <textarea name="review_suggestion" placeholder="审核意见" th:text="${item.reviewSuggestion}"></textarea>
+            <textarea name="admin_note" placeholder="管理员备注" th:text="${item.adminNote}"></textarea>
+            <button type="submit">保存</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${submissions}, '/activity/submissions')}"></div>
+  </main>
+</div>
+</body>
+</html>

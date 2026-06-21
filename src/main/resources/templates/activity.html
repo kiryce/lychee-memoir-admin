@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('活动管理')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('活动管理')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <section class="stats">
+      <div class="stat">报名人数<strong th:text="${activityDashboard.stats.participantCount}">0</strong></div>
+      <div class="stat">投稿数<strong th:text="${activityDashboard.stats.submissionCount}">0</strong></div>
+      <div class="stat">已通过投稿<strong th:text="${activityDashboard.stats.approvedSubmissionCount}">0</strong></div>
+      <div class="stat">投票数<strong th:text="${activityDashboard.stats.voteCount}">0</strong></div>
+      <div class="stat">奖项数<strong th:text="${activityDashboard.stats.awardCount}">0</strong></div>
+    </section>
+    <section class="card">
+      <div class="actions">
+        <a class="button secondary" th:href="@{/activity/registrations}">报名管理</a>
+        <a class="button secondary" th:href="@{/activity/submissions}">投稿管理</a>
+        <a class="button secondary" th:href="@{/activity/awards}">奖项与领奖</a>
+      </div>
+    </section>
+    <section class="card">
+      <h2>活动配置</h2>
+      <form th:action="@{/activity}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <div class="form-row">
+          <div class="field">
+            <label>标题</label>
+            <input name="title" th:value="${activityDashboard.activity.title}" required>
+          </div>
+          <div class="field">
+            <label>短标题</label>
+            <input name="short_title" th:value="${activityDashboard.activity.shortTitle}">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label>季数</label>
+            <input name="season" th:value="${activityDashboard.activity.season}">
+          </div>
+          <div class="field">
+            <label>主题</label>
+            <input name="theme" th:value="${activityDashboard.activity.theme}">
+          </div>
+          <div class="field">
+            <label>口号</label>
+            <input name="slogan" th:value="${activityDashboard.activity.slogan}">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label>阶段</label>
+            <select name="stage">
+              <option th:each="stage : ${stages}" th:value="${stage}" th:text="${stage}" th:selected="${stage == activityDashboard.activity.stage}"></option>
+            </select>
+          </div>
+          <div class="field">
+            <label>阶段文案</label>
+            <input name="stage_label" th:value="${activityDashboard.activity.stageLabel}">
+          </div>
+          <div class="field">
+            <label>人数上限</label>
+            <input name="participant_limit" type="number" min="1" th:value="${activityDashboard.activity.participantLimit}">
+          </div>
+          <div class="field">
+            <label>每人投稿数</label>
+            <input name="max_submissions_per_user" type="number" min="1" th:value="${activityDashboard.activity.maxSubmissionsPerUser}">
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="checkbox-line">
+            <input name="registration_enabled" type="checkbox" value="true" th:checked="${activityDashboard.activity.registrationEnabled}">
+            开放报名
+          </label>
+          <label class="checkbox-line">
+            <input name="submission_enabled" type="checkbox" value="true" th:checked="${activityDashboard.activity.submissionEnabled}">
+            开放投稿
+          </label>
+          <label class="checkbox-line">
+            <input name="voting_enabled" type="checkbox" value="true" th:checked="${activityDashboard.activity.votingEnabled}">
+            开放投票
+          </label>
+        </div>
+        <label>海报 URL</label>
+        <input name="poster_url" th:value="${activityDashboard.activity.posterUrl}">
+        <label>报名群二维码 URL</label>
+        <input name="group_qr_url" th:value="${activityDashboard.activity.groupQrUrl}">
+        <label>答疑群二维码 URL</label>
+        <input name="qa_group_qr_url" th:value="${activityDashboard.activity.qaGroupQrUrl}">
+        <label>领奖二维码 URL</label>
+        <input name="claim_qr_url" th:value="${activityDashboard.activity.claimQrUrl}">
+        <label>领奖说明</label>
+        <textarea name="claim_note" th:text="${activityDashboard.activity.claimNote}"></textarea>
+        <label>活动说明 HTML</label>
+        <textarea name="content_html" th:text="${activityDashboard.activity.contentHtml}"></textarea>
+        <label>奖品配置 JSON 数组</label>
+        <textarea name="prizes_json" th:text="${activityDashboard.activity.prizesJson}"></textarea>
+        <button type="submit">保存活动配置</button>
+      </form>
+    </section>
+  </main>
+</div>
+</body>
+</html>

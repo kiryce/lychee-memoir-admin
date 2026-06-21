@@ -33,6 +33,25 @@
         <p>校区地点：<span th:text="${post.campusId}"></span> / <span th:text="${post.placeName ?: post.placeId}"></span></p>
         <p>坐标：<span th:text="${post.lng}"></span>, <span th:text="${post.lat}"></span></p>
         <p>类型：<span th:text="${post.contentType}"></span> / <span th:text="${post.category}"></span></p>
+        <div th:if="${post.contentType == 'AI_TOOL'}">
+          <h3>AI 工具信息</h3>
+          <p>工具 ID：<code th:text="${post.aiToolId ?: '-'}"></code></p>
+          <p>分类：<span class="badge active" th:text="${post.aiToolCategory ?: '-'}"></span></p>
+          <p>标题：<span th:text="${post.aiToolTitle ?: '-'}"></span></p>
+          <p>版本：<code th:text="${post.aiToolActiveVersionId ?: '-'}"></code></p>
+          <p th:if="${post.aiToolDescription}" class="muted" th:text="${post.aiToolDescription}"></p>
+          <p th:if="${post.aiToolRenderUrl()}">
+            <a class="button secondary" th:href="${post.aiToolRenderUrl()}" target="_blank" rel="noreferrer">打开工具</a>
+          </p>
+          <div th:if="${post.aiToolCoverUrl}">
+            <p>封面：</p>
+            <div class="thumbs">
+              <button class="thumb image-preview-trigger" type="button" th:data-src="${post.aiToolCoverUrl}">
+                <img th:src="${post.aiToolCoverUrl}" alt="AI 工具封面">
+              </button>
+            </div>
+          </div>
+        </div>
         <p th:if="${post.reviewRequired}">
           复核标记：<span class="badge review">需要重点审查</span>
         </p>
@@ -95,6 +114,11 @@
       </div>
       <div class="card">
         <h2>内容预览</h2>
+        <div th:if="${post.contentType == 'AI_TOOL'}">
+          <iframe class="preview-frame" th:if="${post.aiToolRenderUrl()}" th:src="${post.aiToolRenderUrl()}" sandbox="allow-scripts allow-popups allow-forms"></iframe>
+          <p th:if="${post.aiToolRenderUrl()}"><a class="button secondary" th:href="${post.aiToolRenderUrl()}" target="_blank" rel="noreferrer">新页面查看 AI 工具</a></p>
+          <div th:unless="${post.aiToolRenderUrl()}" class="muted">这个 AI 工具还没有可用的发布入口。</div>
+        </div>
         <div th:if="${post.contentType == 'HTML'}">
           <iframe id="htmlPreview" class="preview-frame" sandbox="allow-scripts allow-popups"></iframe>
           <textarea id="htmlBody" hidden th:text="${post.body}"></textarea>
@@ -136,7 +160,7 @@
             <p class="muted">管理员上传会直接发布；这里的 JS、iframe、镜像失败和协议问题用于人工重点检查。</p>
           </div>
         </div>
-        <div th:if="${post.contentType != 'HTML'}" class="pre" th:text="${post.body}"></div>
+        <div th:if="${post.contentType != 'HTML' && post.contentType != 'AI_TOOL'}" class="pre" th:text="${post.body}"></div>
         <h3>纯文本</h3>
         <div class="pre muted" th:text="${post.plainBody}"></div>
       </div>

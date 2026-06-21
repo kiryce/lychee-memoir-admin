@@ -155,6 +155,28 @@ label {
   width: 100%;
 }
 
+.card > form > input,
+.card > form > select,
+.card > form > textarea {
+  width: 100%;
+}
+
+.compact-form {
+  display: grid;
+  gap: 8px;
+  min-width: 220px;
+}
+
+.compact-form input,
+.compact-form select,
+.compact-form textarea {
+  width: 100%;
+}
+
+.compact-form textarea {
+  min-height: 70px;
+}
+
 .filters {
   display: flex;
   flex-wrap: wrap;

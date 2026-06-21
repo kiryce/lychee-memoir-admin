@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('活动奖项')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('活动奖项')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <section class="stats">
+      <div class="stat">报名人数<strong th:text="${awardsData.dashboard.stats.participantCount}">0</strong></div>
+      <div class="stat">已通过投稿<strong th:text="${awardsData.dashboard.stats.approvedSubmissionCount}">0</strong></div>
+      <div class="stat">投票数<strong th:text="${awardsData.dashboard.stats.voteCount}">0</strong></div>
+      <div class="stat">奖项数<strong th:text="${awardsData.dashboard.stats.awardCount}">0</strong></div>
+    </section>
+    <section class="card">
+      <div class="actions">
+        <a class="button secondary" th:href="@{/activity}">活动配置</a>
+        <a class="button secondary" th:href="@{/activity/submissions(status='APPROVED')}">已通过作品</a>
+        <form th:action="@{/activity/awards/publish}" method="post">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <button type="submit">发布获奖榜单</button>
+        </form>
+        <form th:action="@{/activity/awards/sync-featured}" method="post">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <button class="secondary" type="submit">标记精选同步</button>
+        </form>
+      </div>
+      <p class="muted" th:if="${awardsData.dashboard.activity.awardPublishedAt}">
+        已发布：<span th:text="${#temporals.format(awardsData.dashboard.activity.awardPublishedAt, 'yyyy-MM-dd HH:mm')}"></span>
+      </p>
+    </section>
+    <section class="card">
+      <h2>新增奖项</h2>
+      <form th:action="@{/activity/awards/save}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <div class="form-row">
+          <div class="field">
+            <label>作品</label>
+            <select name="submission_id" required>
+              <option th:each="item : ${awardsData.candidates}" th:value="${item.id}" th:text="${'#' + item.id + ' · ' + (item.title ?: item.aiToolTitle ?: item.userNickname ?: item.userPhone)}"></option>
+            </select>
+          </div>
+          <div class="field">
+            <label>奖项类型</label>
+            <select name="award_type">
+              <option th:each="type : ${awardTypes}" th:value="${type}" th:text="${type}"></option>
+            </select>
+          </div>
+          <div class="field">
+            <label>排名</label>
+            <input name="award_rank" type="number" placeholder="1">
+          </div>
+        </div>
+        <label>奖项名称</label>
+        <input name="award_title" required placeholder="一等奖 / 最佳创意奖">
+        <label>奖品</label>
+        <input name="prize_value" placeholder="奖品或金额">
+        <label>评分</label>
+        <input name="judge_score" type="number" min="0" max="100">
+        <label>评语</label>
+        <textarea name="judge_note"></textarea>
+        <button type="submit">添加奖项</button>
+      </form>
+    </section>
+    <table>
+      <thead>
+      <tr><th>ID</th><th>作品</th><th>奖项</th><th>领奖</th><th>发布</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+      <tr th:each="award : ${awardsData.awards}">
+        <td th:text="${award.id}"></td>
+        <td>
+          <div><strong th:text="${award.submissionTitle ?: award.aiToolTitle ?: '未命名作品'}"></strong></div>
+          <div class="muted">
+            投稿 <span th:text="${award.submissionId}"></span>
+            / 帖子 <a th:href="@{/posts/{id}(id=${award.postId})}" th:text="${award.postId}"></a>
+            / <span th:text="${award.contentType}"></span>
+          </div>
+          <div>
+            <a th:href="@{/users/{id}(id=${award.userId})}" th:text="${award.userNickname ?: award.userPhone}"></a>
+            <a th:if="${award.renderUrl()}" th:href="${award.renderUrl()}" target="_blank" rel="noreferrer">预览</a>
+          </div>
+        </td>
+        <td>
+          <form th:action="@{/activity/awards/save}" method="post" class="compact-form">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <input type="hidden" name="award_id" th:value="${award.id}">
+            <input type="hidden" name="submission_id" th:value="${award.submissionId}">
+            <select name="award_type">
+              <option th:each="type : ${awardTypes}" th:value="${type}" th:text="${type}" th:selected="${type == award.awardType}"></option>
+            </select>
+            <input name="award_rank" type="number" th:value="${award.awardRank}" placeholder="排名">
+            <input name="award_title" th:value="${award.awardTitle}" required>
+            <input name="prize_value" th:value="${award.prizeValue}" placeholder="奖品">
+            <input name="judge_score" type="number" min="0" max="100" th:value="${award.judgeScore}" placeholder="评分">
+            <textarea name="judge_note" placeholder="评语" th:text="${award.judgeNote}"></textarea>
+            <button type="submit">保存</button>
+          </form>
+        </td>
+        <td>
+          <form th:action="@{/activity/awards/{id}/claim(id=${award.id})}" method="post" class="compact-form">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <select name="claim_status">
+              <option th:each="s : ${claimStatuses}" th:value="${s}" th:text="${s}" th:selected="${s == award.claimStatus}"></option>
+            </select>
+            <textarea name="claim_note" placeholder="领奖备注" th:text="${award.claimNote}"></textarea>
+            <button class="secondary" type="submit">更新领奖</button>
+          </form>
+        </td>
+        <td th:text="${award.publishedAt == null ? '未发布' : #temporals.format(award.publishedAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td>
+          <form th:action="@{/activity/awards/{id}/delete(id=${award.id})}" method="post">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <button class="danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+  </main>
+</div>
+</body>
+</html>

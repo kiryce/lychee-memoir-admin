@@ -30,9 +30,19 @@ public class AdminDataService {
     private static final int MAX_PAGE_SIZE = 100;
     private static final List<String> FEEDBACK_STATUSES = List.of("OPEN", "PROCESSING", "RESOLVED", "CLOSED");
     private static final List<String> POST_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
+    private static final List<String> POST_CONTENT_TYPES = List.of("TEXT", "HTML", "AI_TOOL");
     private static final List<String> POST_CATEGORIES = List.of("SECOND_HAND", "TUTORING", "QNA", "RENTAL", "OTHER");
+    private static final List<String> AI_TOOL_CATEGORIES = List.of("ARTWORK", "PROFILE", "UTILITY", "GAME", "EXPERIMENT");
     private static final List<String> COMMENT_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
     private static final List<String> KNOWLEDGE_STATUSES = List.of("ACTIVE", "DISABLED", "ARCHIVED");
+    private static final String DEFAULT_ACTIVITY_ID = "aha-s1";
+    private static final List<String> ACTIVITY_STAGES = List.of("REGISTRATION", "BUILDING", "REVIEW_VOTING", "AWARDED");
+    private static final List<String> ACTIVITY_PARTICIPATION_MODES = List.of("SOLO", "TEAM", "MATCH");
+    private static final List<String> ACTIVITY_REGISTRATION_STATUSES = List.of("ACTIVE", "CANCELLED", "INVALID");
+    private static final List<String> ACTIVITY_SUBMISSION_STATUSES = List.of("DRAFT", "PENDING_REVIEW", "APPROVED", "REJECTED", "WITHDRAWN");
+    private static final List<String> ACTIVITY_SUBMISSION_SOURCE_TYPES = List.of("CREATE_CENTER", "ZIP_UPLOAD", "FOLDER_UPLOAD");
+    private static final List<String> ACTIVITY_AWARD_TYPES = List.of("JUDGE", "POPULARITY", "OTHER");
+    private static final List<String> ACTIVITY_CLAIM_STATUSES = List.of("AVAILABLE", "CLAIMED");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
     private static final Pattern SCRIPT_SRC_PATTERN = Pattern.compile("(?is)<script\\b[^>]*\\bsrc\\s*=\\s*([\"'])(.*?)\\1");
@@ -73,11 +83,424 @@ public class AdminDataService {
         );
     }
 
+    public ActivityDashboard activityDashboard() {
+        long activityId = ensureActivityConfig();
+        ActivityConfigRow activity = jdbcTemplate.queryForObject("""
+                select id, public_id, title, short_title, season, theme, slogan, stage, stage_label,
+                       participant_limit, max_submissions_per_user, registration_enabled, submission_enabled,
+                       voting_enabled, poster_url, group_qr_url, qa_group_qr_url, claim_qr_url, claim_note,
+                       content_html, coalesce(prizes::text, '[]') as prizes_json, award_published_at,
+                       updated_by, created_at, updated_at
+                from public.activity_config
+                where id = ?
+                """, this::mapActivityConfigRow, activityId);
+        return new ActivityDashboard(activity, activityStats(activityId));
+    }
+
+    @Transactional
+    public void updateActivity(
+            String title,
+            String shortTitle,
+            String season,
+            String theme,
+            String slogan,
+            String stage,
+            String stageLabel,
+            Integer participantLimit,
+            Integer maxSubmissionsPerUser,
+            boolean registrationEnabled,
+            boolean submissionEnabled,
+            boolean votingEnabled,
+            String posterUrl,
+            String groupQrUrl,
+            String qaGroupQrUrl,
+            String claimQrUrl,
+            String claimNote,
+            String contentHtml,
+            String prizesJson,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        long activityId = ensureActivityConfig();
+        String normalizedStage = normalizeStatus(stage, ACTIVITY_STAGES, "活动阶段无效");
+        String normalizedPrizes = normalizeJsonArray(prizesJson);
+        int updated = jdbcTemplate.update("""
+                update public.activity_config
+                set title = ?,
+                    short_title = ?,
+                    season = ?,
+                    theme = ?,
+                    slogan = ?,
+                    stage = ?,
+                    stage_label = ?,
+                    participant_limit = ?,
+                    max_submissions_per_user = ?,
+                    registration_enabled = ?,
+                    submission_enabled = ?,
+                    voting_enabled = ?,
+                    poster_url = ?,
+                    group_qr_url = ?,
+                    qa_group_qr_url = ?,
+                    claim_qr_url = ?,
+                    claim_note = ?,
+                    content_html = ?,
+                    prizes = ?::jsonb,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """,
+                firstNonBlank(title, "Aha! 啊哈 S1"),
+                nullIfBlank(shortTitle),
+                nullIfBlank(season),
+                nullIfBlank(theme),
+                nullIfBlank(slogan),
+                normalizedStage,
+                nullIfBlank(stageLabel),
+                Math.max(1, participantLimit == null ? 100 : participantLimit),
+                Math.max(1, maxSubmissionsPerUser == null ? 1 : maxSubmissionsPerUser),
+                registrationEnabled,
+                submissionEnabled,
+                votingEnabled,
+                nullIfBlank(posterUrl),
+                nullIfBlank(groupQrUrl),
+                nullIfBlank(qaGroupQrUrl),
+                nullIfBlank(claimQrUrl),
+                nullIfBlank(claimNote),
+                nullIfBlank(contentHtml),
+                normalizedPrizes,
+                activityId
+        );
+        requireUpdated(updated, "活动不存在");
+        auditService.record(actorPhone, "UPDATE_ACTIVITY", "activity_config", activityId, "stage=" + normalizedStage, request);
+    }
+
+    public PageResult<ActivityRegistrationRow> activityRegistrations(String mode, String status, String keyword, int page, int size) {
+        long activityId = ensureActivityConfig();
+        SqlParts parts = new SqlParts("""
+                from public.activity_registration r
+                join public.app_user u on u.id = r.user_id
+                left join public.activity_team_member tm on tm.registration_id = r.id
+                left join public.activity_team t on t.id = tm.team_id
+                where r.activity_id = ?
+                """, activityId);
+        if (hasText(mode)) {
+            parts.add("and r.participation_mode = ?", normalizeStatus(mode, ACTIVITY_PARTICIPATION_MODES, "参赛方式无效"));
+        }
+        if (hasText(status)) {
+            parts.add("and r.status = ?", normalizeStatus(status, ACTIVITY_REGISTRATION_STATUSES, "报名状态无效"));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        r.nickname ilike ? or r.wechat ilike ? or r.project_idea ilike ?
+                        or r.admin_note ilike ? or u.phone ilike ? or u.nickname ilike ?
+                    )
+                    """, like, like, like, like, like, like);
+        }
+        String select = """
+                select r.id, r.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       r.nickname, r.wechat, r.participation_mode, r.project_idea, r.status, r.admin_note,
+                       t.team_no, r.created_at, r.updated_at
+                """;
+        return queryPage(select, parts, "order by r.created_at desc", page, size, this::mapActivityRegistrationRow);
+    }
+
+    @Transactional
+    public void updateActivityRegistration(
+            long registrationId,
+            String nickname,
+            String wechat,
+            String participationMode,
+            String projectIdea,
+            String status,
+            String adminNote,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String normalizedMode = normalizeStatus(participationMode, ACTIVITY_PARTICIPATION_MODES, "参赛方式无效");
+        String normalizedStatus = normalizeStatus(status, ACTIVITY_REGISTRATION_STATUSES, "报名状态无效");
+        int updated = jdbcTemplate.update("""
+                update public.activity_registration
+                set nickname = ?,
+                    wechat = ?,
+                    participation_mode = ?,
+                    project_idea = ?,
+                    status = ?,
+                    admin_note = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """,
+                firstNonBlank(nickname, "未命名"),
+                firstNonBlank(wechat, "-"),
+                normalizedMode,
+                nullIfBlank(projectIdea),
+                normalizedStatus,
+                nullIfBlank(adminNote),
+                registrationId
+        );
+        requireUpdated(updated, "报名记录不存在");
+        auditService.record(actorPhone, "UPDATE_ACTIVITY_REGISTRATION", "activity_registration", registrationId,
+                "status=" + normalizedStatus, request);
+    }
+
+    public PageResult<ActivitySubmissionRow> activitySubmissions(String status, String sourceType, String keyword, boolean awardOnly, int page, int size) {
+        long activityId = ensureActivityConfig();
+        SqlParts parts = new SqlParts("""
+                from public.activity_submission s
+                join public.app_user u on u.id = s.user_id
+                join public.alumni_post p on p.id = s.post_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                left join lateral (
+                    select id, award_title, award_rank
+                    from public.activity_award
+                    where submission_id = s.id
+                    order by award_rank asc nulls last, id asc
+                    limit 1
+                ) aw on true
+                where s.activity_id = ?
+                """, activityId);
+        if (hasText(status)) {
+            parts.add("and s.status = ?", normalizeStatus(status, ACTIVITY_SUBMISSION_STATUSES, "投稿状态无效"));
+        }
+        if (hasText(sourceType)) {
+            parts.add("and s.source_type = ?", normalizeStatus(sourceType, ACTIVITY_SUBMISSION_SOURCE_TYPES, "投稿来源无效"));
+        }
+        if (awardOnly) {
+            parts.add("and aw.id is not null");
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        s.title ilike ? or s.excerpt ilike ? or s.review_suggestion ilike ?
+                        or s.admin_note ilike ? or u.phone ilike ? or u.nickname ilike ?
+                        or tool.title ilike ?
+                    )
+                    """, like, like, like, like, like, like, like);
+        }
+        String select = """
+                select s.id, s.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       s.post_id, p.content_type, p.status as post_status, tool.public_id as ai_tool_id,
+                       tool.title as ai_tool_title, tool.category as ai_tool_category,
+                       s.source_type, s.status, s.title, s.excerpt, s.review_suggestion, s.admin_note,
+                       coalesce(s.featured_synced, false) as featured_synced,
+                       (select count(*) from public.activity_vote v where v.submission_id = s.id) as vote_count,
+                       aw.id as award_id, aw.award_title, aw.award_rank,
+                       s.submitted_at, s.created_at, s.updated_at
+                """;
+        return queryPage(select, parts, "order by s.submitted_at desc", page, size, this::mapActivitySubmissionRow);
+    }
+
+    @Transactional
+    public void updateActivitySubmission(
+            long submissionId,
+            String status,
+            String title,
+            String excerpt,
+            String reviewSuggestion,
+            String adminNote,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String normalizedStatus = normalizeStatus(status, ACTIVITY_SUBMISSION_STATUSES, "投稿状态无效");
+        int updated = jdbcTemplate.update("""
+                update public.activity_submission
+                set status = ?,
+                    title = ?,
+                    excerpt = ?,
+                    review_suggestion = ?,
+                    admin_note = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """,
+                normalizedStatus,
+                nullIfBlank(title),
+                nullIfBlank(excerpt),
+                nullIfBlank(reviewSuggestion),
+                nullIfBlank(adminNote),
+                submissionId
+        );
+        requireUpdated(updated, "活动投稿不存在");
+        auditService.record(actorPhone, "UPDATE_ACTIVITY_SUBMISSION", "activity_submission", submissionId,
+                "status=" + normalizedStatus, request);
+    }
+
+    public void approveActivitySubmission(long submissionId, String actorPhone, HttpServletRequest request) {
+        updateActivitySubmissionStatus(submissionId, "APPROVED", null, actorPhone, request);
+    }
+
+    public void rejectActivitySubmission(long submissionId, String reason, String actorPhone, HttpServletRequest request) {
+        updateActivitySubmissionStatus(submissionId, "REJECTED", reason, actorPhone, request);
+    }
+
+    @Transactional
+    public void updateActivitySubmissionStatus(long submissionId, String status, String reviewSuggestion, String actorPhone, HttpServletRequest request) {
+        String normalizedStatus = normalizeStatus(status, ACTIVITY_SUBMISSION_STATUSES, "投稿状态无效");
+        int updated = jdbcTemplate.update("""
+                update public.activity_submission
+                set status = ?,
+                    review_suggestion = coalesce(?, review_suggestion),
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, normalizedStatus, nullIfBlank(reviewSuggestion), submissionId);
+        requireUpdated(updated, "活动投稿不存在");
+        auditService.record(actorPhone, "UPDATE_ACTIVITY_SUBMISSION_STATUS", "activity_submission", submissionId,
+                "status=" + normalizedStatus, request);
+    }
+
+    public ActivityAwardsData activityAwards() {
+        long activityId = ensureActivityConfig();
+        List<ActivityAwardRow> awards = jdbcTemplate.query("""
+                select aw.id, aw.submission_id, s.post_id, s.title as submission_title,
+                       u.id as user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       p.content_type, tool.public_id as ai_tool_id, tool.title as ai_tool_title,
+                       aw.award_type, aw.award_rank, aw.award_title, aw.prize_value,
+                       aw.judge_score, aw.judge_note, aw.claim_status, aw.claim_note,
+                       aw.published_at, aw.created_at, aw.updated_at
+                from public.activity_award aw
+                join public.activity_submission s on s.id = aw.submission_id
+                join public.app_user u on u.id = s.user_id
+                join public.alumni_post p on p.id = s.post_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                where aw.activity_id = ?
+                order by aw.award_rank asc nulls last, aw.id asc
+                """, (rs, rowNum) -> mapActivityAwardRow(rs), activityId);
+        List<ActivitySubmissionRow> candidates = activitySubmissions("APPROVED", null, null, false, 0, 200).items();
+        return new ActivityAwardsData(activityDashboard(), awards, candidates);
+    }
+
+    @Transactional
+    public void saveActivityAward(
+            Long awardId,
+            long submissionId,
+            String awardType,
+            Integer awardRank,
+            String awardTitle,
+            String prizeValue,
+            Integer judgeScore,
+            String judgeNote,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        long activityId = ensureActivityConfig();
+        requireActivitySubmission(activityId, submissionId);
+        String normalizedType = normalizeStatus(awardType, ACTIVITY_AWARD_TYPES, "奖项类型无效");
+        if (!hasText(awardTitle)) {
+            throw new IllegalArgumentException("奖项名称不能为空");
+        }
+        if (awardId == null) {
+            KeyHolder keyHolder = new GeneratedKeyHolder();
+            jdbcTemplate.update(connection -> {
+                var ps = connection.prepareStatement("""
+                        insert into public.activity_award(
+                            activity_id, submission_id, award_type, award_rank, award_title, prize_value,
+                            judge_score, judge_note, updated_by, created_at, updated_at
+                        )
+                        values (?, ?, ?, ?, ?, ?, ?, ?, null, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        """, new String[]{"id"});
+                ps.setLong(1, activityId);
+                ps.setLong(2, submissionId);
+                ps.setString(3, normalizedType);
+                if (awardRank == null) {
+                    ps.setObject(4, null);
+                } else {
+                    ps.setInt(4, awardRank);
+                }
+                ps.setString(5, awardTitle.trim());
+                ps.setString(6, nullIfBlank(prizeValue));
+                if (judgeScore == null) {
+                    ps.setObject(7, null);
+                } else {
+                    ps.setInt(7, judgeScore);
+                }
+                ps.setString(8, nullIfBlank(judgeNote));
+                return ps;
+            }, keyHolder);
+            Number key = keyHolder.getKey();
+            auditService.record(actorPhone, "CREATE_ACTIVITY_AWARD", "activity_award", key == null ? null : key.longValue(),
+                    "submissionId=" + submissionId, request);
+            return;
+        }
+        int updated = jdbcTemplate.update("""
+                update public.activity_award
+                set submission_id = ?,
+                    award_type = ?,
+                    award_rank = ?,
+                    award_title = ?,
+                    prize_value = ?,
+                    judge_score = ?,
+                    judge_note = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and activity_id = ?
+                """, submissionId, normalizedType, awardRank, awardTitle.trim(), nullIfBlank(prizeValue),
+                judgeScore, nullIfBlank(judgeNote), awardId, activityId);
+        requireUpdated(updated, "获奖记录不存在");
+        auditService.record(actorPhone, "UPDATE_ACTIVITY_AWARD", "activity_award", awardId, "submissionId=" + submissionId, request);
+    }
+
+    @Transactional
+    public void deleteActivityAward(long awardId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("delete from public.activity_award where id = ?", awardId);
+        requireUpdated(updated, "获奖记录不存在");
+        auditService.record(actorPhone, "DELETE_ACTIVITY_AWARD", "activity_award", awardId, null, request);
+    }
+
+    @Transactional
+    public void publishActivityAwards(String actorPhone, HttpServletRequest request) {
+        long activityId = ensureActivityConfig();
+        Long awardCount = jdbcTemplate.queryForObject("select count(*) from public.activity_award where activity_id = ?", Long.class, activityId);
+        if (awardCount == null || awardCount == 0) {
+            throw new IllegalArgumentException("还没有获奖记录，不能发布");
+        }
+        Long notApproved = jdbcTemplate.queryForObject("""
+                select count(*)
+                from public.activity_award aw
+                join public.activity_submission s on s.id = aw.submission_id
+                join public.alumni_post p on p.id = s.post_id
+                where aw.activity_id = ?
+                  and (s.status <> 'APPROVED' or p.status <> 'APPROVED')
+                """, Long.class, activityId);
+        if (notApproved != null && notApproved > 0) {
+            throw new IllegalArgumentException("获奖作品和绑定帖子必须都已通过审核");
+        }
+        jdbcTemplate.update("update public.activity_award set published_at = coalesce(published_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP where activity_id = ?", activityId);
+        jdbcTemplate.update("update public.activity_config set stage = 'AWARDED', award_published_at = coalesce(award_published_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP where id = ?", activityId);
+        auditService.record(actorPhone, "PUBLISH_ACTIVITY_AWARDS", "activity_config", activityId, null, request);
+    }
+
+    @Transactional
+    public void syncActivityFeatured(String actorPhone, HttpServletRequest request) {
+        long activityId = ensureActivityConfig();
+        int updated = jdbcTemplate.update("""
+                update public.activity_submission s
+                set featured_synced = true,
+                    updated_at = CURRENT_TIMESTAMP
+                where s.activity_id = ?
+                  and exists (select 1 from public.activity_award aw where aw.submission_id = s.id)
+                """, activityId);
+        auditService.record(actorPhone, "SYNC_ACTIVITY_FEATURED", "activity_config", activityId, "count=" + updated, request);
+    }
+
+    @Transactional
+    public void updateAwardClaim(long awardId, String claimStatus, String claimNote, String actorPhone, HttpServletRequest request) {
+        String normalizedStatus = normalizeStatus(claimStatus, ACTIVITY_CLAIM_STATUSES, "领奖状态无效");
+        int updated = jdbcTemplate.update("""
+                update public.activity_award
+                set claim_status = ?,
+                    claim_note = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, normalizedStatus, nullIfBlank(claimNote), awardId);
+        requireUpdated(updated, "获奖记录不存在");
+        auditService.record(actorPhone, "UPDATE_ACTIVITY_CLAIM", "activity_award", awardId, "status=" + normalizedStatus, request);
+    }
+
     public PageResult<PostRow> posts(String status, String campusId, String keyword, Boolean template, String contentType, int page, int size) {
         SqlParts parts = new SqlParts("""
                 from public.alumni_post p
                 join public.app_user u on u.id = p.author_id
                 left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 where 1 = 1
                 """);
         if (hasText(status)) {
@@ -91,8 +514,13 @@ public class AdminDataService {
         }
         if (hasText(keyword)) {
             String like = "%" + keyword.trim() + "%";
-            parts.add("and (p.body ilike ? or p.plain_body ilike ? or p.template_title ilike ? or u.phone ilike ? or u.nickname ilike ? or cp.place_name ilike ?)",
-                    like, like, like, like, like, like);
+            parts.add("""
+                    and (
+                        p.body ilike ? or p.plain_body ilike ? or p.template_title ilike ?
+                        or tool.title ilike ? or tool.description ilike ?
+                        or u.phone ilike ? or u.nickname ilike ? or cp.place_name ilike ?
+                    )
+                    """, like, like, like, like, like, like, like, like);
         }
         if (template != null) {
             parts.add("and p.template_enabled = ?", template);
@@ -100,6 +528,8 @@ public class AdminDataService {
         String select = """
                 select p.id, p.campus_id, p.place_id, cp.place_name, p.content_type, p.status, p.category,
                        left(coalesce(p.plain_body, p.body), 180) as excerpt,
+                       tool.public_id as ai_tool_id, tool.title as ai_tool_title, tool.category as ai_tool_category,
+                       tool.cover_url as ai_tool_cover_url, tool.active_version_public_id as ai_tool_active_version_id,
                        coalesce(p.template_enabled, false) as template_enabled,
                        u.id as author_id, u.phone as author_phone, u.nickname as author_nickname,
                        p.created_at, p.updated_at,
@@ -113,6 +543,9 @@ public class AdminDataService {
         PostDetail detail = jdbcTemplate.queryForObject("""
                 select p.id, p.campus_id, p.place_id, cp.place_name, p.lng, p.lat, p.content_type, p.body,
                        coalesce(p.plain_body, p.body) as plain_body, p.status, p.category, p.reject_reason,
+                       tool.public_id as ai_tool_id, tool.title as ai_tool_title, tool.description as ai_tool_description,
+                       tool.category as ai_tool_category, tool.cover_url as ai_tool_cover_url,
+                       tool.active_version_public_id as ai_tool_active_version_id,
                        coalesce(p.images::text, '[]') as images,
                        coalesce(p.review_required, false) as review_required,
                        coalesce(p.risk_flags::text, '[]') as risk_flags,
@@ -127,6 +560,7 @@ public class AdminDataService {
                 from public.alumni_post p
                 join public.app_user u on u.id = p.author_id
                 left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 where p.id = ?
                 """, this::mapPostDetail, postId);
         return detail == null ? null : detail.withModerationRecords(postModerationRecords(postId));
@@ -831,8 +1265,44 @@ public class AdminDataService {
         return POST_STATUSES;
     }
 
+    public List<String> postContentTypes() {
+        return POST_CONTENT_TYPES;
+    }
+
     public List<String> postCategories() {
         return POST_CATEGORIES;
+    }
+
+    public List<String> aiToolCategories() {
+        return AI_TOOL_CATEGORIES;
+    }
+
+    public List<String> activityStages() {
+        return ACTIVITY_STAGES;
+    }
+
+    public List<String> activityParticipationModes() {
+        return ACTIVITY_PARTICIPATION_MODES;
+    }
+
+    public List<String> activityRegistrationStatuses() {
+        return ACTIVITY_REGISTRATION_STATUSES;
+    }
+
+    public List<String> activitySubmissionStatuses() {
+        return ACTIVITY_SUBMISSION_STATUSES;
+    }
+
+    public List<String> activitySubmissionSourceTypes() {
+        return ACTIVITY_SUBMISSION_SOURCE_TYPES;
+    }
+
+    public List<String> activityAwardTypes() {
+        return ACTIVITY_AWARD_TYPES;
+    }
+
+    public List<String> activityClaimStatuses() {
+        return ACTIVITY_CLAIM_STATUSES;
     }
 
     public List<String> feedbackStatuses() {
@@ -934,6 +1404,11 @@ public class AdminDataService {
                 rs.getString("status"),
                 rs.getString("category"),
                 rs.getString("excerpt"),
+                rs.getString("ai_tool_id"),
+                rs.getString("ai_tool_title"),
+                rs.getString("ai_tool_category"),
+                rs.getString("ai_tool_cover_url"),
+                rs.getString("ai_tool_active_version_id"),
                 rs.getBoolean("template_enabled"),
                 rs.getLong("author_id"),
                 rs.getString("author_phone"),
@@ -981,6 +1456,12 @@ public class AdminDataService {
                 rs.getString("status"),
                 rs.getString("category"),
                 rs.getString("reject_reason"),
+                rs.getString("ai_tool_id"),
+                rs.getString("ai_tool_title"),
+                rs.getString("ai_tool_description"),
+                rs.getString("ai_tool_category"),
+                rs.getString("ai_tool_cover_url"),
+                rs.getString("ai_tool_active_version_id"),
                 readJsonStringList(rs.getString("images")),
                 rs.getBoolean("review_required"),
                 readJsonStringList(rs.getString("risk_flags")),
@@ -1204,6 +1685,109 @@ public class AdminDataService {
         );
     }
 
+    private ActivityConfigRow mapActivityConfigRow(ResultSet rs, int rowNum) throws SQLException {
+        return new ActivityConfigRow(
+                rs.getLong("id"),
+                rs.getString("public_id"),
+                rs.getString("title"),
+                rs.getString("short_title"),
+                rs.getString("season"),
+                rs.getString("theme"),
+                rs.getString("slogan"),
+                rs.getString("stage"),
+                rs.getString("stage_label"),
+                rs.getInt("participant_limit"),
+                rs.getInt("max_submissions_per_user"),
+                rs.getBoolean("registration_enabled"),
+                rs.getBoolean("submission_enabled"),
+                rs.getBoolean("voting_enabled"),
+                rs.getString("poster_url"),
+                rs.getString("group_qr_url"),
+                rs.getString("qa_group_qr_url"),
+                rs.getString("claim_qr_url"),
+                rs.getString("claim_note"),
+                rs.getString("content_html"),
+                rs.getString("prizes_json"),
+                rs.getObject("award_published_at", LocalDateTime.class),
+                rs.getObject("updated_by", Long.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private ActivityRegistrationRow mapActivityRegistrationRow(ResultSet rs) throws SQLException {
+        return new ActivityRegistrationRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("nickname"),
+                rs.getString("wechat"),
+                rs.getString("participation_mode"),
+                rs.getString("project_idea"),
+                rs.getString("status"),
+                rs.getString("admin_note"),
+                rs.getString("team_no"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private ActivitySubmissionRow mapActivitySubmissionRow(ResultSet rs) throws SQLException {
+        return new ActivitySubmissionRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getLong("post_id"),
+                rs.getString("content_type"),
+                rs.getString("post_status"),
+                rs.getString("ai_tool_id"),
+                rs.getString("ai_tool_title"),
+                rs.getString("ai_tool_category"),
+                rs.getString("source_type"),
+                rs.getString("status"),
+                rs.getString("title"),
+                rs.getString("excerpt"),
+                rs.getString("review_suggestion"),
+                rs.getString("admin_note"),
+                rs.getBoolean("featured_synced"),
+                rs.getLong("vote_count"),
+                rs.getObject("award_id", Long.class),
+                rs.getString("award_title"),
+                rs.getObject("award_rank", Integer.class),
+                rs.getObject("submitted_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private ActivityAwardRow mapActivityAwardRow(ResultSet rs) throws SQLException {
+        return new ActivityAwardRow(
+                rs.getLong("id"),
+                rs.getLong("submission_id"),
+                rs.getLong("post_id"),
+                rs.getString("submission_title"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("content_type"),
+                rs.getString("ai_tool_id"),
+                rs.getString("ai_tool_title"),
+                rs.getString("award_type"),
+                rs.getObject("award_rank", Integer.class),
+                rs.getString("award_title"),
+                rs.getString("prize_value"),
+                rs.getObject("judge_score", Integer.class),
+                rs.getString("judge_note"),
+                rs.getString("claim_status"),
+                rs.getString("claim_note"),
+                rs.getObject("published_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
     private HtmlTemplateRow mapHtmlTemplateRow(ResultSet rs) throws SQLException {
         return new HtmlTemplateRow(
                 rs.getLong("id"),
@@ -1228,6 +1812,62 @@ public class AdminDataService {
     private void requireUpdated(int updated, String message) {
         if (updated <= 0) {
             throw new IllegalArgumentException(message);
+        }
+    }
+
+    private long ensureActivityConfig() {
+        List<Long> ids = jdbcTemplate.query("""
+                select id
+                from public.activity_config
+                where public_id = ?
+                limit 1
+                """, (rs, rowNum) -> rs.getLong("id"), DEFAULT_ACTIVITY_ID);
+        if (!ids.isEmpty()) {
+            return ids.get(0);
+        }
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            var ps = connection.prepareStatement("""
+                    insert into public.activity_config(public_id, title, short_title, season, theme, slogan, stage, stage_label)
+                    values (?, 'Aha! 啊哈 S1', 'Aha! 啊哈 S1', 'S1', '', '', 'REGISTRATION', '报名中')
+                    on conflict (public_id) do nothing
+                    """, new String[]{"id"});
+            ps.setString(1, DEFAULT_ACTIVITY_ID);
+            return ps;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        if (key != null) {
+            return key.longValue();
+        }
+        Long id = jdbcTemplate.queryForObject("select id from public.activity_config where public_id = ?", Long.class, DEFAULT_ACTIVITY_ID);
+        if (id == null) {
+            throw new IllegalStateException("活动配置初始化失败");
+        }
+        return id;
+    }
+
+    private ActivityStats activityStats(long activityId) {
+        return new ActivityStats(
+                count("select count(*) from public.activity_registration where activity_id = " + activityId + " and status = 'ACTIVE'"),
+                count("select count(*) from public.activity_submission where activity_id = " + activityId),
+                count("select count(*) from public.activity_submission where activity_id = " + activityId + " and status = 'APPROVED'"),
+                count("""
+                        select count(*)
+                        from public.activity_vote v
+                        join public.activity_submission s on s.id = v.submission_id
+                        where s.activity_id = """ + activityId),
+                count("select count(*) from public.activity_award where activity_id = " + activityId)
+        );
+    }
+
+    private void requireActivitySubmission(long activityId, long submissionId) {
+        Integer count = jdbcTemplate.queryForObject("""
+                select count(*)
+                from public.activity_submission
+                where id = ? and activity_id = ?
+                """, Integer.class, submissionId, activityId);
+        if (count == null || count == 0) {
+            throw new IllegalArgumentException("活动投稿不存在");
         }
     }
 
@@ -1364,6 +2004,27 @@ public class AdminDataService {
         return normalized;
     }
 
+    private String normalizeJsonArray(String json) {
+        if (!hasText(json)) {
+            return "[]";
+        }
+        try {
+            Object value = objectMapper.readValue(json, Object.class);
+            if (!(value instanceof List<?>)) {
+                throw new IllegalArgumentException("奖品配置必须是 JSON 数组");
+            }
+            return objectMapper.writeValueAsString(value);
+        } catch (IllegalArgumentException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("奖品配置不是合法 JSON");
+        }
+    }
+
+    private String firstNonBlank(String first, String fallback) {
+        return hasText(first) ? first.trim() : fallback;
+    }
+
     private String nullIfBlank(String value) {
         return hasText(value) ? value.trim() : null;
     }
@@ -1385,6 +2046,11 @@ public class AdminDataService {
 
         private SqlParts(String fromWhere) {
             this.fromWhere = fromWhere;
+        }
+
+        private SqlParts(String fromWhere, Object... values) {
+            this.fromWhere = fromWhere;
+            args.addAll(List.of(values));
         }
 
         private void add(String sql, Object... values) {
@@ -1411,6 +2077,133 @@ public class AdminDataService {
     ) {
     }
 
+    public record ActivityDashboard(
+            ActivityConfigRow activity,
+            ActivityStats stats
+    ) {
+    }
+
+    public record ActivityStats(
+            long participantCount,
+            long submissionCount,
+            long approvedSubmissionCount,
+            long voteCount,
+            long awardCount
+    ) {
+    }
+
+    public record ActivityConfigRow(
+            long id,
+            String publicId,
+            String title,
+            String shortTitle,
+            String season,
+            String theme,
+            String slogan,
+            String stage,
+            String stageLabel,
+            int participantLimit,
+            int maxSubmissionsPerUser,
+            boolean registrationEnabled,
+            boolean submissionEnabled,
+            boolean votingEnabled,
+            String posterUrl,
+            String groupQrUrl,
+            String qaGroupQrUrl,
+            String claimQrUrl,
+            String claimNote,
+            String contentHtml,
+            String prizesJson,
+            LocalDateTime awardPublishedAt,
+            Long updatedBy,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record ActivityRegistrationRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String nickname,
+            String wechat,
+            String participationMode,
+            String projectIdea,
+            String status,
+            String adminNote,
+            String teamNo,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record ActivitySubmissionRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            long postId,
+            String contentType,
+            String postStatus,
+            String aiToolId,
+            String aiToolTitle,
+            String aiToolCategory,
+            String sourceType,
+            String status,
+            String title,
+            String excerpt,
+            String reviewSuggestion,
+            String adminNote,
+            boolean featuredSynced,
+            long voteCount,
+            Long awardId,
+            String awardTitle,
+            Integer awardRank,
+            LocalDateTime submittedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public String renderUrl() {
+            return aiToolId == null || aiToolId.isBlank() ? null : "/api/ai-tools/" + aiToolId + "/render";
+        }
+    }
+
+    public record ActivityAwardRow(
+            long id,
+            long submissionId,
+            long postId,
+            String submissionTitle,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String contentType,
+            String aiToolId,
+            String aiToolTitle,
+            String awardType,
+            Integer awardRank,
+            String awardTitle,
+            String prizeValue,
+            Integer judgeScore,
+            String judgeNote,
+            String claimStatus,
+            String claimNote,
+            LocalDateTime publishedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public String renderUrl() {
+            return aiToolId == null || aiToolId.isBlank() ? null : "/api/ai-tools/" + aiToolId + "/render";
+        }
+    }
+
+    public record ActivityAwardsData(
+            ActivityDashboard dashboard,
+            List<ActivityAwardRow> awards,
+            List<ActivitySubmissionRow> candidates
+    ) {
+    }
+
     public record PostRow(
             long id,
             String campusId,
@@ -1420,6 +2213,11 @@ public class AdminDataService {
             String status,
             String category,
             String excerpt,
+            String aiToolId,
+            String aiToolTitle,
+            String aiToolCategory,
+            String aiToolCoverUrl,
+            String aiToolActiveVersionId,
             boolean templateEnabled,
             long authorId,
             String authorPhone,
@@ -1472,6 +2270,12 @@ public class AdminDataService {
             String status,
             String category,
             String rejectReason,
+            String aiToolId,
+            String aiToolTitle,
+            String aiToolDescription,
+            String aiToolCategory,
+            String aiToolCoverUrl,
+            String aiToolActiveVersionId,
             List<String> images,
             boolean reviewRequired,
             List<String> riskFlags,
@@ -1498,11 +2302,16 @@ public class AdminDataService {
         public PostDetail withModerationRecords(List<ModerationRecordRow> records) {
             return new PostDetail(
                     id, campusId, placeId, placeName, lng, lat, contentType, body, plainBody, status, category,
-                    rejectReason, images, reviewRequired, riskFlags, mirroredAssets,
+                    rejectReason, aiToolId, aiToolTitle, aiToolDescription, aiToolCategory, aiToolCoverUrl, aiToolActiveVersionId,
+                    images, reviewRequired, riskFlags, mirroredAssets,
                     externalScripts, externalStylesheets, externalAssets, records, templateEnabled, templateTitle, templateDescription,
                     templateSortOrder, templateFeatured, templatedAt, authorId, authorPhone, authorNickname, avatarUrl,
                     likeCount, commentCount, createdAt, updatedAt
             );
+        }
+
+        public String aiToolRenderUrl() {
+            return aiToolId == null || aiToolId.isBlank() ? null : "/api/ai-tools/" + aiToolId + "/render";
         }
     }
 
