@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('活动历史')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('活动历史')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/activities}" method="get">
+      <select name="stage">
+        <option value="">全部阶段</option>
+        <option th:each="s : ${stages}" th:value="${s}" th:text="${s}" th:selected="${s == stage}"></option>
+      </select>
+      <input name="keyword" placeholder="标题、标识、主题、季数" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button" th:href="@{/activities/new}">新建活动</a>
+      <a class="button secondary" th:href="@{/activity}">默认活动</a>
+    </form>
+    <table>
+      <thead>
+      <tr><th>ID</th><th>活动</th><th>阶段</th><th>数据</th><th>发布时间</th><th>更新时间</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+      <tr th:each="item : ${activities.items}">
+        <td th:text="${item.activity.id}"></td>
+        <td>
+          <strong th:text="${item.activity.title}"></strong>
+          <div class="muted" th:text="${item.activity.publicId}"></div>
+          <div class="muted" th:text="${item.activity.season ?: ''}"></div>
+        </td>
+        <td>
+          <span class="badge" th:text="${item.activity.stage}"></span>
+          <div class="muted" th:text="${item.activity.stageLabel ?: '-'}"></div>
+        </td>
+        <td>
+          <div>报名 <span th:text="${item.stats.participantCount}"></span></div>
+          <div>投稿 <span th:text="${item.stats.submissionCount}"></span></div>
+          <div>获奖 <span th:text="${item.stats.awardCount}"></span></div>
+        </td>
+        <td th:text="${item.activity.awardPublishedAt == null ? '-' : #temporals.format(item.activity.awardPublishedAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td th:text="${#temporals.format(item.activity.updatedAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td>
+          <div class="actions">
+            <a class="button secondary" th:href="@{/activities/{id}(id=${item.activity.id})}">配置</a>
+            <a class="button secondary" th:href="@{/activities/{id}/submissions(id=${item.activity.id})}">作品</a>
+            <a class="button secondary" th:href="@{/activities/{id}/awards(id=${item.activity.id})}">获奖</a>
+          </div>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${activities}, '/activities')}"></div>
+  </main>
+</div>
+</body>
+</html>

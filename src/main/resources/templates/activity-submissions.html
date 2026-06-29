@@ -7,7 +7,16 @@
   <main class="main">
     <div th:replace="~{fragments :: topbar('活动投稿')}"></div>
     <div th:replace="~{fragments :: flashes}"></div>
-    <form class="filters" th:action="@{/activity/submissions}" method="get">
+    <section class="card" th:if="${activityDashboard != null}">
+      <div class="actions">
+        <a class="button secondary" th:href="@{/activities}">活动历史</a>
+        <a class="button secondary" th:href="${activityBasePath}">活动配置</a>
+        <a class="button secondary" th:href="${activityBasePath + '/registrations'}">报名管理</a>
+        <a class="button secondary" th:href="${activityBasePath + '/awards'}">奖项管理</a>
+      </div>
+      <p><strong th:text="${activityDashboard.activity.title}"></strong> <span class="muted" th:text="${activityDashboard.activity.publicId}"></span></p>
+    </section>
+    <form class="filters" th:action="${activityBasePath + '/submissions'}" method="get">
       <select name="status">
         <option value="">全部状态</option>
         <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == status}"></option>
@@ -22,8 +31,6 @@
       </select>
       <input name="keyword" placeholder="标题、摘要、作者、工具名" th:value="${keyword}">
       <button type="submit">筛选</button>
-      <a class="button secondary" th:href="@{/activity}">活动配置</a>
-      <a class="button secondary" th:href="@{/activity/awards}">奖项管理</a>
     </form>
     <table>
       <thead>
@@ -62,17 +69,17 @@
         <td th:text="${#temporals.format(item.submittedAt, 'yyyy-MM-dd HH:mm')}"></td>
         <td>
           <div class="actions">
-            <form th:action="@{/activity/submissions/{id}/approve(id=${item.id})}" method="post">
+            <form th:action="${activityBasePath + '/submissions/' + item.id + '/approve'}" method="post">
               <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
               <button type="submit">通过</button>
             </form>
-            <form th:action="@{/activity/submissions/{id}/reject(id=${item.id})}" method="post">
+            <form th:action="${activityBasePath + '/submissions/' + item.id + '/reject'}" method="post">
               <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
               <input name="reason" placeholder="拒绝原因">
               <button class="secondary" type="submit">拒绝</button>
             </form>
           </div>
-          <form th:action="@{/activity/submissions/{id}/update(id=${item.id})}" method="post" class="compact-form">
+          <form th:action="${activityBasePath + '/submissions/' + item.id + '/update'}" method="post" class="compact-form">
             <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
             <select name="status">
               <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == item.status}"></option>
@@ -87,7 +94,7 @@
       </tr>
       </tbody>
     </table>
-    <div th:replace="~{fragments :: pager(${submissions}, '/activity/submissions')}"></div>
+    <div th:replace="~{fragments :: pager(${submissions}, ${activityBasePath + '/submissions'})}"></div>
   </main>
 </div>
 </body>

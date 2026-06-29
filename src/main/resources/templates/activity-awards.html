@@ -15,13 +15,14 @@
     </section>
     <section class="card">
       <div class="actions">
-        <a class="button secondary" th:href="@{/activity}">活动配置</a>
-        <a class="button secondary" th:href="@{/activity/submissions(status='APPROVED')}">已通过作品</a>
-        <form th:action="@{/activity/awards/publish}" method="post">
+        <a class="button secondary" th:href="@{/activities}">活动历史</a>
+        <a class="button secondary" th:href="${activityBasePath}">活动配置</a>
+        <a class="button secondary" th:href="${activityBasePath + '/submissions?status=APPROVED'}">已通过作品</a>
+        <form th:action="${activityBasePath + '/awards/publish'}" method="post">
           <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
           <button type="submit">发布获奖榜单</button>
         </form>
-        <form th:action="@{/activity/awards/sync-featured}" method="post">
+        <form th:action="${activityBasePath + '/awards/sync-featured'}" method="post">
           <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
           <button class="secondary" type="submit">标记精选同步</button>
         </form>
@@ -32,7 +33,7 @@
     </section>
     <section class="card">
       <h2>新增奖项</h2>
-      <form th:action="@{/activity/awards/save}" method="post">
+      <form th:action="${activityBasePath + '/awards/save'}" method="post">
         <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
         <div class="form-row">
           <div class="field">
@@ -83,7 +84,7 @@
           </div>
         </td>
         <td>
-          <form th:action="@{/activity/awards/save}" method="post" class="compact-form">
+          <form th:action="${activityBasePath + '/awards/save'}" method="post" class="compact-form">
             <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
             <input type="hidden" name="award_id" th:value="${award.id}">
             <input type="hidden" name="submission_id" th:value="${award.submissionId}">
@@ -99,7 +100,7 @@
           </form>
         </td>
         <td>
-          <form th:action="@{/activity/awards/{id}/claim(id=${award.id})}" method="post" class="compact-form">
+          <form th:action="${activityBasePath + '/awards/' + award.id + '/claim'}" method="post" class="compact-form">
             <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
             <select name="claim_status">
               <option th:each="s : ${claimStatuses}" th:value="${s}" th:text="${s}" th:selected="${s == award.claimStatus}"></option>
@@ -110,7 +111,7 @@
         </td>
         <td th:text="${award.publishedAt == null ? '未发布' : #temporals.format(award.publishedAt, 'yyyy-MM-dd HH:mm')}"></td>
         <td>
-          <form th:action="@{/activity/awards/{id}/delete(id=${award.id})}" method="post">
+          <form th:action="${activityBasePath + '/awards/' + award.id + '/delete'}" method="post">
             <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
             <button class="danger" type="submit">删除</button>
           </form>

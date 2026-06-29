@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('荔枝流水')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('荔枝流水')}"></div>
+    <form class="filters" th:action="@{/billing/lychee-ledger}" method="get">
+      <input name="user_id" placeholder="用户 ID" th:value="${userId}">
+      <input name="type" placeholder="类型" th:value="${type}">
+      <input name="keyword" placeholder="手机号、昵称、说明" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/billing}">账本汇总</a>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>用户</th><th>类型</th><th>数量</th><th>余额</th><th>来源</th><th>说明</th><th>时间</th></tr></thead>
+      <tbody>
+      <tr th:each="item : ${ledger.items}">
+        <td th:text="${item.id}"></td>
+        <td>
+          <a th:href="@{/users/{id}(id=${item.userId})}" th:text="${item.userNickname ?: item.userPhone}"></a>
+          <div class="muted" th:text="${item.userPhone}"></div>
+        </td>
+        <td th:text="${item.type}"></td>
+        <td th:text="${item.amount}"></td>
+        <td th:text="${item.balanceAfter}"></td>
+        <td>
+          <div th:text="${item.sourceType ?: '-'}"></div>
+          <div class="muted" th:text="${item.sourceId ?: ''}"></div>
+        </td>
+        <td th:text="${item.description ?: '-'}"></td>
+        <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${ledger}, '/billing/lychee-ledger')}"></div>
+  </main>
+</div>
+</body>
+</html>

@@ -25,6 +25,8 @@ public class AdminOssStorageService {
 
     private static final Logger log = LoggerFactory.getLogger(AdminOssStorageService.class);
     private static final long MAX_ASSET_BYTES = 25L * 1024 * 1024;
+    private static final long MAX_ACTIVITY_IMAGE_BYTES = 10L * 1024 * 1024;
+    private static final Set<String> ACTIVITY_IMAGE_EXTENSIONS = Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp");
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
             ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".bmp", ".svg",
             ".css", ".js", ".mjs", ".map",
@@ -108,6 +110,31 @@ public class AdminOssStorageService {
         } catch (OSSException | ClientException ex) {
             log.error("Admin HTML cover upload failed. key={}, message={}", key, ex.getMessage(), ex);
             throw new IllegalStateException("HTML 封面截图上传 OSS 失败，请检查 OSS 配置和权限");
+        }
+        return new StoredAsset(key, buildPublicUrl(key));
+    }
+
+    public StoredAsset uploadActivityImage(byte[] bytes, String originalFilename) {
+        String extension = extension(originalFilename);
+        if (!ACTIVITY_IMAGE_EXTENSIONS.contains(extension)) {
+            throw new IllegalArgumentException("只支持上传 PNG、JPG、GIF、WebP 活动图片");
+        }
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("活动图片文件为空");
+        }
+        if (bytes.length > MAX_ACTIVITY_IMAGE_BYTES) {
+            throw new IllegalArgumentException("活动图片不能超过 10MB");
+        }
+        LocalDate now = LocalDate.now();
+        String key = "admin/activity/%d/%02d/%02d/%s%s".formatted(
+                now.getYear(), now.getMonthValue(), now.getDayOfMonth(), UUID.randomUUID(), extension);
+        ObjectMetadata metadata = new ObjectMetadata();
+        applyRenderableMetadata(metadata, CONTENT_TYPES.getOrDefault(extension, "application/octet-stream"), bytes.length);
+        try {
+            client().putObject(storage().ossBucketName(), key, new ByteArrayInputStream(bytes), metadata);
+        } catch (OSSException | ClientException ex) {
+            log.error("Admin activity image upload failed. key={}, message={}", key, ex.getMessage(), ex);
+            throw new IllegalStateException("活动图片上传 OSS 失败，请检查 OSS 配置和权限");
         }
         return new StoredAsset(key, buildPublicUrl(key));
     }

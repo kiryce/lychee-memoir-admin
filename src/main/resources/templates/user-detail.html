@@ -25,7 +25,9 @@
       <div class="stat">评论<strong th:text="${user.commentCount}">0</strong></div>
       <div class="stat">点赞<strong th:text="${user.likeCount}">0</strong></div>
       <div class="stat">反馈<strong th:text="${user.feedbackCount}">0</strong></div>
-      <div class="stat">荔枝余额<strong th:text="${user.lycheeCount}">0</strong></div>
+      <div class="stat">总荔枝<strong th:text="${user.lycheeCount}">0</strong></div>
+      <div class="stat">永久荔枝<strong th:text="${user.permanentLycheeCount}">0</strong></div>
+      <div class="stat">今日荔枝<strong th:text="${user.dailyLycheeCount}">0</strong></div>
       <div class="stat">AI 已扣荔枝<strong th:text="${user.aiLycheeSpent}">0</strong></div>
     </section>
     <section class="card">
@@ -35,6 +37,7 @@
       <p>昵称：<span th:text="${user.nickname ?: '-'}"></span></p>
       <p>状态：<span th:text="${user.disabled ? '已封禁' : '正常'}"></span></p>
       <p>Token 版本：<span th:text="${user.tokenVersion}"></span></p>
+      <p>今日荔枝日期：<span th:text="${user.dailyLycheeDate == null ? '-' : #temporals.format(user.dailyLycheeDate, 'yyyy-MM-dd')}"></span></p>
       <p>最近登录：<span th:text="${user.lastLoginAt == null ? '-' : #temporals.format(user.lastLoginAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
       <p>创建时间：<span th:text="${#temporals.format(user.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
       <div th:if="${user.avatarUrl}">
@@ -43,6 +46,44 @@
           <img th:src="${user.avatarUrl}" alt="用户头像">
         </a>
       </div>
+    </section>
+    <section class="card">
+      <h2>调整荔枝</h2>
+      <form th:action="@{/users/{id}/lychee-adjustments(id=${user.id})}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <div class="form-row">
+          <div class="field">
+            <label>永久荔枝调整</label>
+            <input name="permanent_delta" type="number" value="0" placeholder="1000 或 -200">
+          </div>
+          <div class="field">
+            <label>今日荔枝调整</label>
+            <input name="daily_delta" type="number" value="0" placeholder="30 或 -10">
+          </div>
+          <div class="field">
+            <label>原因</label>
+            <input name="reason" required placeholder="达人宣传奖励 / 人工补偿">
+          </div>
+        </div>
+        <button type="submit">提交调整</button>
+        <a class="button secondary" th:href="@{/billing/lychee-ledger(user_id=${user.id})}">查看完整流水</a>
+      </form>
+    </section>
+    <section class="card">
+      <h2>最近荔枝流水</h2>
+      <table>
+        <thead><tr><th>ID</th><th>类型</th><th>数量</th><th>余额</th><th>说明</th><th>时间</th></tr></thead>
+        <tbody>
+        <tr th:each="item : ${lycheeLedger}">
+          <td th:text="${item.id}"></td>
+          <td th:text="${item.type}"></td>
+          <td th:text="${item.amount}"></td>
+          <td th:text="${item.balanceAfter}"></td>
+          <td th:text="${item.description ?: '-'}"></td>
+          <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        </tr>
+        </tbody>
+      </table>
     </section>
   </main>
 </div>

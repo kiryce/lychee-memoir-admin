@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -43,6 +44,11 @@ public class AdminDataService {
     private static final List<String> ACTIVITY_SUBMISSION_SOURCE_TYPES = List.of("CREATE_CENTER", "ZIP_UPLOAD", "FOLDER_UPLOAD");
     private static final List<String> ACTIVITY_AWARD_TYPES = List.of("JUDGE", "POPULARITY", "OTHER");
     private static final List<String> ACTIVITY_CLAIM_STATUSES = List.of("AVAILABLE", "CLAIMED");
+    private static final List<String> PAYMENT_STATUSES = List.of("CREATED", "PREPAY", "PAID", "CLOSED", "FAILED", "ABNORMAL");
+    private static final List<String> PAYMENT_PRODUCT_TYPES = List.of("MEMBERSHIP", "LYCHEE_TOPUP");
+    private static final List<String> MEMBERSHIP_STATUSES = List.of("ACTIVE", "EXPIRED");
+    private static final List<String> MEMBERSHIP_PLANS = List.of("FREE", "STARTER", "PRO", "ADVANCED", "FLAGSHIP");
+    private static final List<String> ACTIVITY_IMAGE_FIELDS = List.of("poster_url", "group_qr_url", "qa_group_qr_url", "claim_qr_url");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
     private static final Pattern SCRIPT_SRC_PATTERN = Pattern.compile("(?is)<script\\b[^>]*\\bsrc\\s*=\\s*([\"'])(.*?)\\1");
@@ -85,6 +91,10 @@ public class AdminDataService {
 
     public ActivityDashboard activityDashboard() {
         long activityId = ensureActivityConfig();
+        return activityDashboard(activityId);
+    }
+
+    public ActivityDashboard activityDashboard(long activityId) {
         ActivityConfigRow activity = jdbcTemplate.queryForObject("""
                 select id, public_id, title, short_title, season, theme, slogan, stage, stage_label,
                        participant_limit, max_submissions_per_user, registration_enabled, submission_enabled,
@@ -95,6 +105,115 @@ public class AdminDataService {
                 where id = ?
                 """, this::mapActivityConfigRow, activityId);
         return new ActivityDashboard(activity, activityStats(activityId));
+    }
+
+    public PageResult<ActivityDashboard> activities(String stage, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.activity_config a
+                where 1 = 1
+                """);
+        if (hasText(stage)) {
+            parts.add("and a.stage = ?", normalizeStatus(stage, ACTIVITY_STAGES, "活动阶段无效"));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        a.public_id ilike ? or a.title ilike ? or a.short_title ilike ?
+                        or a.season ilike ? or a.theme ilike ? or a.slogan ilike ?
+                    )
+                    """, like, like, like, like, like, like);
+        }
+        String select = """
+                select a.id, a.public_id, a.title, a.short_title, a.season, a.theme, a.slogan,
+                       a.stage, a.stage_label, a.participant_limit, a.max_submissions_per_user,
+                       a.registration_enabled, a.submission_enabled, a.voting_enabled,
+                       a.poster_url, a.group_qr_url, a.qa_group_qr_url, a.claim_qr_url, a.claim_note,
+                       a.content_html, coalesce(a.prizes::text, '[]') as prizes_json,
+                       a.award_published_at, a.updated_by, a.created_at, a.updated_at
+                """;
+        PageResult<ActivityConfigRow> configs = queryPage(select, parts, "order by a.created_at desc, a.id desc", page, size,
+                rs -> mapActivityConfigRow(rs, 0));
+        return PageResult.of(
+                configs.items().stream().map(row -> new ActivityDashboard(row, activityStats(row.id()))).toList(),
+                configs.page(),
+                configs.size(),
+                configs.total()
+        );
+    }
+
+    @Transactional
+    public long createActivity(
+            String publicId,
+            String title,
+            String shortTitle,
+            String season,
+            String theme,
+            String slogan,
+            String stage,
+            String stageLabel,
+            Integer participantLimit,
+            Integer maxSubmissionsPerUser,
+            boolean registrationEnabled,
+            boolean submissionEnabled,
+            boolean votingEnabled,
+            String posterUrl,
+            String groupQrUrl,
+            String qaGroupQrUrl,
+            String claimQrUrl,
+            String claimNote,
+            String contentHtml,
+            String prizesJson,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String normalizedPublicId = normalizeActivityPublicId(publicId);
+        String normalizedStage = normalizeStatus(stage, ACTIVITY_STAGES, "活动阶段无效");
+        String normalizedPrizes = normalizeJsonArray(prizesJson);
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        try {
+            jdbcTemplate.update(connection -> {
+                var ps = connection.prepareStatement("""
+                        insert into public.activity_config(
+                            public_id, title, short_title, season, theme, slogan, stage, stage_label,
+                            participant_limit, max_submissions_per_user, registration_enabled, submission_enabled,
+                            voting_enabled, poster_url, group_qr_url, qa_group_qr_url, claim_qr_url, claim_note,
+                            content_html, prizes, created_at, updated_at
+                        )
+                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        """, new String[]{"id"});
+                ps.setString(1, normalizedPublicId);
+                ps.setString(2, firstNonBlank(title, "未命名活动"));
+                ps.setString(3, nullIfBlank(shortTitle));
+                ps.setString(4, nullIfBlank(season));
+                ps.setString(5, nullIfBlank(theme));
+                ps.setString(6, nullIfBlank(slogan));
+                ps.setString(7, normalizedStage);
+                ps.setString(8, nullIfBlank(stageLabel));
+                ps.setInt(9, Math.max(1, participantLimit == null ? 100 : participantLimit));
+                ps.setInt(10, Math.max(1, maxSubmissionsPerUser == null ? 1 : maxSubmissionsPerUser));
+                ps.setBoolean(11, registrationEnabled);
+                ps.setBoolean(12, submissionEnabled);
+                ps.setBoolean(13, votingEnabled);
+                ps.setString(14, nullIfBlank(posterUrl));
+                ps.setString(15, nullIfBlank(groupQrUrl));
+                ps.setString(16, nullIfBlank(qaGroupQrUrl));
+                ps.setString(17, nullIfBlank(claimQrUrl));
+                ps.setString(18, nullIfBlank(claimNote));
+                ps.setString(19, nullIfBlank(contentHtml));
+                ps.setString(20, normalizedPrizes);
+                return ps;
+            }, keyHolder);
+        } catch (RuntimeException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("activity_config")) {
+                throw new IllegalArgumentException("活动标识已存在，请换一个 public_id");
+            }
+            throw ex;
+        }
+        Number key = keyHolder.getKey();
+        long activityId = key == null ? requireActivityIdByPublicId(normalizedPublicId) : key.longValue();
+        auditService.record(actorPhone, "CREATE_ACTIVITY", "activity_config", activityId, "publicId=" + normalizedPublicId, request);
+        return activityId;
     }
 
     @Transactional
@@ -122,6 +241,36 @@ public class AdminDataService {
             HttpServletRequest request
     ) {
         long activityId = ensureActivityConfig();
+        updateActivity(activityId, title, shortTitle, season, theme, slogan, stage, stageLabel,
+                participantLimit, maxSubmissionsPerUser, registrationEnabled, submissionEnabled, votingEnabled,
+                posterUrl, groupQrUrl, qaGroupQrUrl, claimQrUrl, claimNote, contentHtml, prizesJson, actorPhone, request);
+    }
+
+    @Transactional
+    public void updateActivity(
+            long activityId,
+            String title,
+            String shortTitle,
+            String season,
+            String theme,
+            String slogan,
+            String stage,
+            String stageLabel,
+            Integer participantLimit,
+            Integer maxSubmissionsPerUser,
+            boolean registrationEnabled,
+            boolean submissionEnabled,
+            boolean votingEnabled,
+            String posterUrl,
+            String groupQrUrl,
+            String qaGroupQrUrl,
+            String claimQrUrl,
+            String claimNote,
+            String contentHtml,
+            String prizesJson,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
         String normalizedStage = normalizeStatus(stage, ACTIVITY_STAGES, "活动阶段无效");
         String normalizedPrizes = normalizeJsonArray(prizesJson);
         int updated = jdbcTemplate.update("""
@@ -173,8 +322,22 @@ public class AdminDataService {
         auditService.record(actorPhone, "UPDATE_ACTIVITY", "activity_config", activityId, "stage=" + normalizedStage, request);
     }
 
+    @Transactional
+    public void updateActivityImage(long activityId, String field, String imageUrl, String actorPhone, HttpServletRequest request) {
+        String normalizedField = normalizeActivityImageField(field);
+        int updated = jdbcTemplate.update(
+                "update public.activity_config set " + normalizedField + " = ?, updated_at = CURRENT_TIMESTAMP where id = ?",
+                nullIfBlank(imageUrl), activityId);
+        requireUpdated(updated, "活动不存在");
+        auditService.record(actorPhone, "UPLOAD_ACTIVITY_IMAGE", "activity_config", activityId, normalizedField + "=" + imageUrl, request);
+    }
+
     public PageResult<ActivityRegistrationRow> activityRegistrations(String mode, String status, String keyword, int page, int size) {
         long activityId = ensureActivityConfig();
+        return activityRegistrations(activityId, mode, status, keyword, page, size);
+    }
+
+    public PageResult<ActivityRegistrationRow> activityRegistrations(long activityId, String mode, String status, String keyword, int page, int size) {
         SqlParts parts = new SqlParts("""
                 from public.activity_registration r
                 join public.app_user u on u.id = r.user_id
@@ -245,6 +408,10 @@ public class AdminDataService {
 
     public PageResult<ActivitySubmissionRow> activitySubmissions(String status, String sourceType, String keyword, boolean awardOnly, int page, int size) {
         long activityId = ensureActivityConfig();
+        return activitySubmissions(activityId, status, sourceType, keyword, awardOnly, page, size);
+    }
+
+    public PageResult<ActivitySubmissionRow> activitySubmissions(long activityId, String status, String sourceType, String keyword, boolean awardOnly, int page, int size) {
         SqlParts parts = new SqlParts("""
                 from public.activity_submission s
                 join public.app_user u on u.id = s.user_id
@@ -350,6 +517,10 @@ public class AdminDataService {
 
     public ActivityAwardsData activityAwards() {
         long activityId = ensureActivityConfig();
+        return activityAwards(activityId);
+    }
+
+    public ActivityAwardsData activityAwards(long activityId) {
         List<ActivityAwardRow> awards = jdbcTemplate.query("""
                 select aw.id, aw.submission_id, s.post_id, s.title as submission_title,
                        u.id as user_id, u.phone as user_phone, u.nickname as user_nickname,
@@ -365,8 +536,8 @@ public class AdminDataService {
                 where aw.activity_id = ?
                 order by aw.award_rank asc nulls last, aw.id asc
                 """, (rs, rowNum) -> mapActivityAwardRow(rs), activityId);
-        List<ActivitySubmissionRow> candidates = activitySubmissions("APPROVED", null, null, false, 0, 200).items();
-        return new ActivityAwardsData(activityDashboard(), awards, candidates);
+        List<ActivitySubmissionRow> candidates = activitySubmissions(activityId, "APPROVED", null, null, false, 0, 200).items();
+        return new ActivityAwardsData(activityDashboard(activityId), awards, candidates);
     }
 
     @Transactional
@@ -383,6 +554,23 @@ public class AdminDataService {
             HttpServletRequest request
     ) {
         long activityId = ensureActivityConfig();
+        saveActivityAward(activityId, awardId, submissionId, awardType, awardRank, awardTitle, prizeValue, judgeScore, judgeNote, actorPhone, request);
+    }
+
+    @Transactional
+    public void saveActivityAward(
+            long activityId,
+            Long awardId,
+            long submissionId,
+            String awardType,
+            Integer awardRank,
+            String awardTitle,
+            String prizeValue,
+            Integer judgeScore,
+            String judgeNote,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
         requireActivitySubmission(activityId, submissionId);
         String normalizedType = normalizeStatus(awardType, ACTIVITY_AWARD_TYPES, "奖项类型无效");
         if (!hasText(awardTitle)) {
@@ -448,6 +636,11 @@ public class AdminDataService {
     @Transactional
     public void publishActivityAwards(String actorPhone, HttpServletRequest request) {
         long activityId = ensureActivityConfig();
+        publishActivityAwards(activityId, actorPhone, request);
+    }
+
+    @Transactional
+    public void publishActivityAwards(long activityId, String actorPhone, HttpServletRequest request) {
         Long awardCount = jdbcTemplate.queryForObject("select count(*) from public.activity_award where activity_id = ?", Long.class, activityId);
         if (awardCount == null || awardCount == 0) {
             throw new IllegalArgumentException("还没有获奖记录，不能发布");
@@ -471,6 +664,11 @@ public class AdminDataService {
     @Transactional
     public void syncActivityFeatured(String actorPhone, HttpServletRequest request) {
         long activityId = ensureActivityConfig();
+        syncActivityFeatured(activityId, actorPhone, request);
+    }
+
+    @Transactional
+    public void syncActivityFeatured(long activityId, String actorPhone, HttpServletRequest request) {
         int updated = jdbcTemplate.update("""
                 update public.activity_submission s
                 set featured_synced = true,
@@ -593,12 +791,24 @@ public class AdminDataService {
 
     @Transactional
     public void deletePost(long postId, String actorPhone, HttpServletRequest request) {
+        Long aiToolPublicationId = jdbcTemplate.query("""
+                select ai_tool_publication_id
+                from public.alumni_post
+                where id = ? and content_type = 'AI_TOOL'
+                """, rs -> rs.next() ? rs.getObject("ai_tool_publication_id", Long.class) : null, postId);
         int updated = jdbcTemplate.update("""
                 update public.alumni_post
                 set status = 'DELETED', updated_at = CURRENT_TIMESTAMP
                 where id = ?
                 """, postId);
         requireUpdated(updated, "帖子不存在");
+        if (aiToolPublicationId != null) {
+            jdbcTemplate.update("""
+                    update public.ai_tool_publication
+                    set status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+                    where id = ?
+                    """, aiToolPublicationId);
+        }
         auditService.record(actorPhone, "DELETE_POST", "post", postId, null, request);
     }
 
@@ -923,7 +1133,13 @@ public class AdminDataService {
             parts.add("and (u.phone ilike ? or u.nickname ilike ? or cast(u.id as text) = ?)", like, like, keyword.trim());
         }
         String select = """
-                select u.id, u.phone, u.nickname, u.avatar_url, u.lychee_count, u.disabled, u.deleted_at,
+                select u.id, u.phone, u.nickname, u.avatar_url,
+                       coalesce(u.permanent_lychee_count, u.lychee_count) as permanent_lychee_count,
+                       case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as daily_lychee_count,
+                       case when u.daily_lychee_date = CURRENT_DATE then u.daily_lychee_date else null end as daily_lychee_date,
+                       coalesce(u.permanent_lychee_count, u.lychee_count)
+                           + case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as lychee_count,
+                       u.disabled, u.deleted_at,
                        u.token_version, u.last_login_at, u.created_at, u.updated_at,
                        (select count(*) from public.alumni_post p where p.author_id = u.id) as post_count,
                        (select count(*) from public.post_comment c where c.user_id = u.id) as comment_count,
@@ -935,7 +1151,13 @@ public class AdminDataService {
 
     public UserDetail userDetail(long userId) {
         return jdbcTemplate.queryForObject("""
-                select u.id, u.phone, u.nickname, u.avatar_url, u.lychee_count, u.disabled, u.deleted_at,
+                select u.id, u.phone, u.nickname, u.avatar_url,
+                       coalesce(u.permanent_lychee_count, u.lychee_count) as permanent_lychee_count,
+                       case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as daily_lychee_count,
+                       case when u.daily_lychee_date = CURRENT_DATE then u.daily_lychee_date else null end as daily_lychee_date,
+                       coalesce(u.permanent_lychee_count, u.lychee_count)
+                           + case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as lychee_count,
+                       u.disabled, u.deleted_at,
                        u.token_version, u.last_login_at, u.created_at, u.updated_at,
                        (select count(*) from public.alumni_post p where p.author_id = u.id) as post_count,
                        (select count(*) from public.post_comment c where c.user_id = u.id) as comment_count,
@@ -972,6 +1194,235 @@ public class AdminDataService {
                 """, userId);
         requireUpdated(updated, "用户不存在");
         auditService.record(actorPhone, "UNBAN_USER", "user", userId, "phone=" + target.phone(), request);
+    }
+
+    @Transactional
+    public void adjustUserLychee(
+            long userId,
+            Integer amountDelta,
+            Integer permanentDelta,
+            Integer dailyDelta,
+            String reason,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        if (!hasText(reason)) {
+            throw new IllegalArgumentException("请填写荔枝调整原因");
+        }
+        int permanentDeltaValue = amountDelta != null ? amountDelta : (permanentDelta == null ? 0 : permanentDelta);
+        int dailyDeltaValue = dailyDelta == null ? 0 : dailyDelta;
+        if (permanentDeltaValue == 0 && dailyDeltaValue == 0) {
+            throw new IllegalArgumentException("永久荔枝和今日荔枝调整数量不能都为 0");
+        }
+        UserBalance balance = jdbcTemplate.query("""
+                select id, phone,
+                       coalesce(permanent_lychee_count, lychee_count) as permanent_lychee_count,
+                       coalesce(daily_lychee_count, 0) as daily_lychee_count,
+                       daily_lychee_date,
+                       lychee_count
+                from public.app_user
+                where id = ? and deleted_at is null
+                for update
+                """, rs -> {
+            if (!rs.next()) {
+                throw new IllegalArgumentException("用户不存在");
+            }
+            return new UserBalance(
+                    rs.getLong("id"),
+                    rs.getString("phone"),
+                    rs.getInt("permanent_lychee_count"),
+                    rs.getInt("daily_lychee_count"),
+                    rs.getObject("daily_lychee_date", LocalDate.class),
+                    rs.getInt("lychee_count")
+            );
+        }, userId);
+        LocalDate today = LocalDate.now();
+        int beforePermanent = balance.permanentLycheeCount();
+        int beforeDaily = today.equals(balance.dailyLycheeDate()) ? balance.dailyLycheeCount() : 0;
+        int beforeTotal = beforePermanent + beforeDaily;
+        int afterPermanent = beforePermanent + permanentDeltaValue;
+        int afterDaily = beforeDaily + dailyDeltaValue;
+        if (afterPermanent < 0) {
+            throw new IllegalArgumentException("调整后永久荔枝不能小于 0");
+        }
+        if (afterDaily < 0) {
+            throw new IllegalArgumentException("调整后今日荔枝不能小于 0");
+        }
+        int totalDelta = permanentDeltaValue + dailyDeltaValue;
+        int after = afterPermanent + afterDaily;
+        if (after < 0) {
+            throw new IllegalArgumentException("调整后总荔枝余额不能小于 0");
+        }
+        jdbcTemplate.update("""
+                update public.app_user
+                set permanent_lychee_count = ?,
+                    daily_lychee_count = ?,
+                    daily_lychee_date = ?,
+                    lychee_count = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, afterPermanent, afterDaily, afterDaily > 0 ? today : null, after, userId);
+        String description = "%s；永久荔枝 %d -> %d (%+d)，今日荔枝 %d -> %d (%+d)"
+                .formatted(limit(reason.trim(), 360), beforePermanent, afterPermanent, permanentDeltaValue,
+                        beforeDaily, afterDaily, dailyDeltaValue);
+        jdbcTemplate.update("""
+                insert into public.lychee_ledger(
+                    user_id, type, amount, balance_after, source_type, source_id, description, created_at
+                )
+                values (?, 'ADMIN_ADJUSTMENT', ?, ?, 'ADMIN_MANUAL', null, ?, CURRENT_TIMESTAMP)
+                """, userId, totalDelta, after, limit(description, 500));
+        auditService.record(actorPhone, "ADJUST_LYCHEE", "user", userId,
+                "phone=%s; permanent=%d->%d (%+d); daily=%d->%d (%+d); total=%d->%d (%+d); reason=%s".formatted(
+                        balance.phone(),
+                        beforePermanent, afterPermanent, permanentDeltaValue,
+                        beforeDaily, afterDaily, dailyDeltaValue,
+                        beforeTotal, after, totalDelta,
+                        limit(reason.trim(), 200)),
+                request);
+    }
+
+    public List<LycheeLedgerRow> userLycheeLedger(long userId) {
+        return jdbcTemplate.query("""
+                select l.id, l.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       l.type, l.amount, l.balance_after, l.source_type, l.source_id,
+                       l.description, l.created_at
+                from public.lychee_ledger l
+                join public.app_user u on u.id = l.user_id
+                where l.user_id = ?
+                order by l.created_at desc, l.id desc
+                limit 20
+                """, (rs, rowNum) -> mapLycheeLedgerRow(rs), userId);
+    }
+
+    public BillingSummary billingSummary(String from, String to) {
+        LocalDateTime fromTime = parseDateStart(from);
+        LocalDateTime toTime = parseDateEnd(to);
+        SqlParts paidParts = new SqlParts("from public.payment_order o where o.status = 'PAID'");
+        addDateRange(paidParts, "coalesce(o.paid_at, o.updated_at)", fromTime, toTime);
+        long paidOrderCount = countByParts(paidParts);
+        long totalAmountCents = sumAmountByParts(paidParts);
+
+        SqlParts membershipParts = new SqlParts("from public.payment_order o where o.status = 'PAID' and o.product_type = 'MEMBERSHIP'");
+        addDateRange(membershipParts, "coalesce(o.paid_at, o.updated_at)", fromTime, toTime);
+        long membershipAmountCents = sumAmountByParts(membershipParts);
+
+        SqlParts topupParts = new SqlParts("from public.payment_order o where o.status = 'PAID' and o.product_type = 'LYCHEE_TOPUP'");
+        addDateRange(topupParts, "coalesce(o.paid_at, o.updated_at)", fromTime, toTime);
+        long lycheeTopupAmountCents = sumAmountByParts(topupParts);
+
+        long subscribedUserCount = count("select count(distinct user_id) from public.payment_order where status = 'PAID' and product_type = 'MEMBERSHIP'");
+        long activeMembershipCount = count("select count(*) from public.user_membership where status = 'ACTIVE' and expires_at > CURRENT_TIMESTAMP");
+        List<MembershipPlanStat> planStats = jdbcTemplate.query("""
+                select coalesce(plan_id, '-') as plan_id, count(*) as user_count
+                from public.user_membership
+                where status = 'ACTIVE' and expires_at > CURRENT_TIMESTAMP
+                group by coalesce(plan_id, '-')
+                order by user_count desc, plan_id asc
+                """, (rs, rowNum) -> new MembershipPlanStat(rs.getString("plan_id"), rs.getLong("user_count")));
+        return new BillingSummary(
+                paidOrderCount,
+                totalAmountCents,
+                membershipAmountCents,
+                lycheeTopupAmountCents,
+                subscribedUserCount,
+                activeMembershipCount,
+                planStats
+        );
+    }
+
+    public PageResult<PaymentOrderRow> paymentOrders(
+            String status,
+            String productType,
+            String planId,
+            String keyword,
+            String from,
+            String to,
+            int page,
+            int size
+    ) {
+        SqlParts parts = new SqlParts("""
+                from public.payment_order o
+                join public.app_user u on u.id = o.user_id
+                where 1 = 1
+                """);
+        if (hasText(status)) {
+            parts.add("and o.status = ?", normalizeStatus(status, PAYMENT_STATUSES, "订单状态无效"));
+        }
+        if (hasText(productType)) {
+            parts.add("and o.product_type = ?", normalizeStatus(productType, PAYMENT_PRODUCT_TYPES, "商品类型无效"));
+        }
+        if (hasText(planId)) {
+            parts.add("and o.plan_id = ?", normalizeStatus(planId, MEMBERSHIP_PLANS, "会员套餐无效"));
+        }
+        addDateRange(parts, "coalesce(o.paid_at, o.created_at)", parseDateStart(from), parseDateEnd(to));
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        u.phone ilike ? or u.nickname ilike ? or o.public_id ilike ?
+                        or o.out_trade_no ilike ? or o.wechat_transaction_id ilike ?
+                        or cast(o.id as text) = ?
+                    )
+                    """, like, like, like, like, like, keyword.trim());
+        }
+        String select = """
+                select o.id, o.public_id, o.out_trade_no, o.user_id, u.phone as user_phone,
+                       u.nickname as user_nickname, o.product_type, o.plan_id, o.lychee_amount,
+                       o.order_type, o.pay_channel, o.status, o.amount_cents, o.currency,
+                       o.grant_lychee_amount, o.daily_reward_amount, o.membership_started_at,
+                       o.membership_expires_at, o.wechat_transaction_id, o.error_code, o.error_message,
+                       o.expires_at, o.paid_at, o.created_at, o.updated_at
+                """;
+        return queryPage(select, parts, "order by o.created_at desc", page, size, this::mapPaymentOrderRow);
+    }
+
+    public PageResult<MembershipRow> memberships(String status, String planId, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.user_membership m
+                join public.app_user u on u.id = m.user_id
+                where 1 = 1
+                """);
+        if (hasText(status)) {
+            parts.add("and m.status = ?", normalizeStatus(status, MEMBERSHIP_STATUSES, "会员状态无效"));
+        }
+        if (hasText(planId)) {
+            parts.add("and m.plan_id = ?", normalizeStatus(planId, MEMBERSHIP_PLANS, "会员套餐无效"));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (u.phone ilike ? or u.nickname ilike ? or cast(u.id as text) = ?)", like, like, keyword.trim());
+        }
+        String select = """
+                select m.id, m.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       m.plan_id, m.status, m.started_at, m.expires_at, m.daily_reward_amount,
+                       m.created_at, m.updated_at
+                """;
+        return queryPage(select, parts, "order by m.updated_at desc", page, size, this::mapMembershipRow);
+    }
+
+    public PageResult<LycheeLedgerRow> lycheeLedger(Long userId, String type, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.lychee_ledger l
+                join public.app_user u on u.id = l.user_id
+                where 1 = 1
+                """);
+        if (userId != null) {
+            parts.add("and l.user_id = ?", userId);
+        }
+        if (hasText(type)) {
+            parts.add("and l.type = ?", type.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (u.phone ilike ? or u.nickname ilike ? or l.description ilike ? or cast(l.user_id as text) = ?)",
+                    like, like, like, keyword.trim());
+        }
+        String select = """
+                select l.id, l.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       l.type, l.amount, l.balance_after, l.source_type, l.source_id,
+                       l.description, l.created_at
+                """;
+        return queryPage(select, parts, "order by l.created_at desc, l.id desc", page, size, this::mapLycheeLedgerRow);
     }
 
     public PageResult<FeedbackRow> feedback(String status, String keyword, int page, int size) {
@@ -1317,6 +1768,22 @@ public class AdminDataService {
         return KNOWLEDGE_STATUSES;
     }
 
+    public List<String> paymentStatuses() {
+        return PAYMENT_STATUSES;
+    }
+
+    public List<String> paymentProductTypes() {
+        return PAYMENT_PRODUCT_TYPES;
+    }
+
+    public List<String> membershipStatuses() {
+        return MEMBERSHIP_STATUSES;
+    }
+
+    public List<String> membershipPlans() {
+        return MEMBERSHIP_PLANS;
+    }
+
     public List<String> moderationTargetTypes() {
         return MODERATION_TARGET_TYPES;
     }
@@ -1379,6 +1846,39 @@ public class AdminDataService {
     private long count(String sql) {
         Long value = jdbcTemplate.queryForObject(sql, Long.class);
         return value == null ? 0L : value;
+    }
+
+    private long countByParts(SqlParts parts) {
+        Long value = jdbcTemplate.queryForObject("select count(*) " + parts.fromWhere, Long.class, parts.args.toArray());
+        return value == null ? 0L : value;
+    }
+
+    private long sumAmountByParts(SqlParts parts) {
+        Long value = jdbcTemplate.queryForObject("select coalesce(sum(amount_cents), 0) " + parts.fromWhere, Long.class, parts.args.toArray());
+        return value == null ? 0L : value;
+    }
+
+    private void addDateRange(SqlParts parts, String column, LocalDateTime from, LocalDateTime to) {
+        if (from != null) {
+            parts.add("and " + column + " >= ?", Timestamp.valueOf(from));
+        }
+        if (to != null) {
+            parts.add("and " + column + " < ?", Timestamp.valueOf(to));
+        }
+    }
+
+    private LocalDateTime parseDateStart(String value) {
+        if (!hasText(value)) {
+            return null;
+        }
+        return LocalDate.parse(value.trim()).atStartOfDay();
+    }
+
+    private LocalDateTime parseDateEnd(String value) {
+        if (!hasText(value)) {
+            return null;
+        }
+        return LocalDate.parse(value.trim()).plusDays(1).atStartOfDay();
     }
 
     private <T> PageResult<T> queryPage(String select, SqlParts parts, String orderBy, int page, int size, RowMapperWithException<T> mapper) {
@@ -1541,6 +2041,9 @@ public class AdminDataService {
                 rs.getString("nickname"),
                 rs.getString("avatar_url"),
                 rs.getInt("lychee_count"),
+                rs.getInt("permanent_lychee_count"),
+                rs.getInt("daily_lychee_count"),
+                rs.getObject("daily_lychee_date", LocalDate.class),
                 rs.getBoolean("disabled"),
                 rs.getObject("deleted_at", LocalDateTime.class),
                 rs.getInt("token_version"),
@@ -1651,6 +2154,68 @@ public class AdminDataService {
                 rs.getString("error_code"),
                 rs.getObject("created_at", LocalDateTime.class),
                 rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private PaymentOrderRow mapPaymentOrderRow(ResultSet rs) throws SQLException {
+        return new PaymentOrderRow(
+                rs.getLong("id"),
+                rs.getString("public_id"),
+                rs.getString("out_trade_no"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("product_type"),
+                rs.getString("plan_id"),
+                rs.getObject("lychee_amount", Integer.class),
+                rs.getString("order_type"),
+                rs.getString("pay_channel"),
+                rs.getString("status"),
+                rs.getInt("amount_cents"),
+                rs.getString("currency"),
+                rs.getInt("grant_lychee_amount"),
+                rs.getInt("daily_reward_amount"),
+                rs.getObject("membership_started_at", LocalDateTime.class),
+                rs.getObject("membership_expires_at", LocalDateTime.class),
+                rs.getString("wechat_transaction_id"),
+                rs.getString("error_code"),
+                rs.getString("error_message"),
+                rs.getObject("expires_at", LocalDateTime.class),
+                rs.getObject("paid_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private MembershipRow mapMembershipRow(ResultSet rs) throws SQLException {
+        return new MembershipRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("plan_id"),
+                rs.getString("status"),
+                rs.getObject("started_at", LocalDateTime.class),
+                rs.getObject("expires_at", LocalDateTime.class),
+                rs.getInt("daily_reward_amount"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
+    private LycheeLedgerRow mapLycheeLedgerRow(ResultSet rs) throws SQLException {
+        return new LycheeLedgerRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("type"),
+                rs.getInt("amount"),
+                rs.getInt("balance_after"),
+                rs.getString("source_type"),
+                rs.getObject("source_id", Long.class),
+                rs.getString("description"),
+                rs.getObject("created_at", LocalDateTime.class)
         );
     }
 
@@ -1846,6 +2411,19 @@ public class AdminDataService {
         return id;
     }
 
+    private long requireActivityIdByPublicId(String publicId) {
+        List<Long> ids = jdbcTemplate.query("""
+                select id
+                from public.activity_config
+                where public_id = ?
+                limit 1
+                """, (rs, rowNum) -> rs.getLong("id"), publicId);
+        if (ids.isEmpty()) {
+            throw new IllegalArgumentException("活动不存在");
+        }
+        return ids.get(0);
+    }
+
     private ActivityStats activityStats(long activityId) {
         return new ActivityStats(
                 count("select count(*) from public.activity_registration where activity_id = " + activityId + " and status = 'ACTIVE'"),
@@ -2000,6 +2578,22 @@ public class AdminDataService {
         String normalized = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
         if (!allowed.contains(normalized)) {
             throw new IllegalArgumentException(message);
+        }
+        return normalized;
+    }
+
+    private String normalizeActivityImageField(String field) {
+        String normalized = field == null ? "" : field.trim().toLowerCase(Locale.ROOT);
+        if (!ACTIVITY_IMAGE_FIELDS.contains(normalized)) {
+            throw new IllegalArgumentException("活动图片字段无效");
+        }
+        return normalized;
+    }
+
+    private String normalizeActivityPublicId(String publicId) {
+        String normalized = publicId == null ? "" : publicId.trim().toLowerCase(Locale.ROOT);
+        if (!normalized.matches("[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]")) {
+            throw new IllegalArgumentException("活动标识只能包含小写字母、数字、短横线、下划线，长度 3-64");
         }
         return normalized;
     }
@@ -2321,6 +2915,9 @@ public class AdminDataService {
             String nickname,
             String avatarUrl,
             int lycheeCount,
+            int permanentLycheeCount,
+            int dailyLycheeCount,
+            LocalDate dailyLycheeDate,
             boolean disabled,
             LocalDateTime deletedAt,
             int tokenVersion,
@@ -2340,6 +2937,9 @@ public class AdminDataService {
         public String nickname() { return user.nickname(); }
         public String avatarUrl() { return user.avatarUrl(); }
         public int lycheeCount() { return user.lycheeCount(); }
+        public int permanentLycheeCount() { return user.permanentLycheeCount(); }
+        public int dailyLycheeCount() { return user.dailyLycheeCount(); }
+        public LocalDate dailyLycheeDate() { return user.dailyLycheeDate(); }
         public boolean disabled() { return user.disabled(); }
         public LocalDateTime deletedAt() { return user.deletedAt(); }
         public int tokenVersion() { return user.tokenVersion(); }
@@ -2466,6 +3066,93 @@ public class AdminDataService {
     ) {
     }
 
+    public record BillingSummary(
+            long paidOrderCount,
+            long totalAmountCents,
+            long membershipAmountCents,
+            long lycheeTopupAmountCents,
+            long subscribedUserCount,
+            long activeMembershipCount,
+            List<MembershipPlanStat> planStats
+    ) {
+        public String totalAmountYuan() {
+            return formatCents(totalAmountCents);
+        }
+
+        public String membershipAmountYuan() {
+            return formatCents(membershipAmountCents);
+        }
+
+        public String lycheeTopupAmountYuan() {
+            return formatCents(lycheeTopupAmountCents);
+        }
+    }
+
+    public record MembershipPlanStat(String planId, long userCount) {
+    }
+
+    public record PaymentOrderRow(
+            long id,
+            String publicId,
+            String outTradeNo,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String productType,
+            String planId,
+            Integer lycheeAmount,
+            String orderType,
+            String payChannel,
+            String status,
+            int amountCents,
+            String currency,
+            int grantLycheeAmount,
+            int dailyRewardAmount,
+            LocalDateTime membershipStartedAt,
+            LocalDateTime membershipExpiresAt,
+            String wechatTransactionId,
+            String errorCode,
+            String errorMessage,
+            LocalDateTime expiresAt,
+            LocalDateTime paidAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public String amountYuan() {
+            return formatCents(amountCents);
+        }
+    }
+
+    public record MembershipRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String planId,
+            String status,
+            LocalDateTime startedAt,
+            LocalDateTime expiresAt,
+            int dailyRewardAmount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record LycheeLedgerRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            String type,
+            int amount,
+            int balanceAfter,
+            String sourceType,
+            Long sourceId,
+            String description,
+            LocalDateTime createdAt
+    ) {
+    }
+
     public record HtmlTemplateRow(
             long id,
             String campusId,
@@ -2508,5 +3195,19 @@ public class AdminDataService {
     }
 
     private record PlaceLocation(String campusId, String placeId, double lng, double lat) {
+    }
+
+    private record UserBalance(
+            long id,
+            String phone,
+            int permanentLycheeCount,
+            int dailyLycheeCount,
+            LocalDate dailyLycheeDate,
+            int lycheeCount
+    ) {
+    }
+
+    private static String formatCents(long cents) {
+        return "%.2f".formatted(cents / 100.0);
     }
 }

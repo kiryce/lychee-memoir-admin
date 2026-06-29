@@ -2,6 +2,7 @@ package cn.lycheememoir.admin.controller;
 
 import cn.lycheememoir.admin.service.AdminDataService;
 import cn.lycheememoir.admin.service.AdminHtmlProjectImportService;
+import cn.lycheememoir.admin.service.AdminOssStorageService;
 import cn.lycheememoir.admin.service.KnowledgeImportAdminService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
@@ -21,13 +22,16 @@ public class AdminPageController {
     private final AdminDataService dataService;
     private final AdminHtmlProjectImportService htmlProjectImportService;
     private final KnowledgeImportAdminService knowledgeImportAdminService;
+    private final AdminOssStorageService storageService;
 
     public AdminPageController(AdminDataService dataService,
                                AdminHtmlProjectImportService htmlProjectImportService,
-                               KnowledgeImportAdminService knowledgeImportAdminService) {
+                               KnowledgeImportAdminService knowledgeImportAdminService,
+                               AdminOssStorageService storageService) {
         this.dataService = dataService;
         this.htmlProjectImportService = htmlProjectImportService;
         this.knowledgeImportAdminService = knowledgeImportAdminService;
+        this.storageService = storageService;
     }
 
     @GetMapping("/")
@@ -182,6 +186,7 @@ public class AdminPageController {
     public String userDetail(@PathVariable long userId, Model model) {
         model.addAttribute("pageTitle", "用户详情");
         model.addAttribute("user", dataService.userDetail(userId));
+        model.addAttribute("lycheeLedger", dataService.userLycheeLedger(userId));
         return "user-detail";
     }
 
@@ -193,6 +198,23 @@ public class AdminPageController {
     @PostMapping("/users/{userId}/unban")
     public String unbanUser(@PathVariable long userId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra, () -> dataService.unbanUser(userId, adminPhone(principal), request), "用户已解封", "/users/" + userId);
+    }
+
+    @PostMapping("/users/{userId}/lychee-adjustments")
+    public String adjustUserLychee(
+            @PathVariable long userId,
+            @RequestParam(name = "amount_delta", required = false) Integer amountDelta,
+            @RequestParam(name = "permanent_delta", required = false) Integer permanentDelta,
+            @RequestParam(name = "daily_delta", required = false) Integer dailyDelta,
+            @RequestParam String reason,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.adjustUserLychee(userId, amountDelta, permanentDelta, dailyDelta, reason, adminPhone(principal), request),
+                "荔枝余额已调整",
+                "/users/" + userId);
     }
 
     @GetMapping("/feedback")
@@ -368,12 +390,124 @@ public class AdminPageController {
                 "/knowledge/import");
     }
 
+    @GetMapping("/activities")
+    public String activities(
+            @RequestParam(required = false) String stage,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "活动历史");
+        model.addAttribute("activities", dataService.activities(stage, keyword, page, size));
+        model.addAttribute("stages", dataService.activityStages());
+        model.addAttribute("stage", stage);
+        model.addAttribute("keyword", keyword);
+        return "activities";
+    }
+
+    @GetMapping("/activities/new")
+    public String newActivity(Model model) {
+        model.addAttribute("pageTitle", "新建活动");
+        model.addAttribute("stages", dataService.activityStages());
+        model.addAttribute("activityBasePath", "/activities");
+        return "activity-detail";
+    }
+
+    @PostMapping("/activities")
+    public String createActivity(
+            @RequestParam(name = "public_id") String publicId,
+            @RequestParam String title,
+            @RequestParam(required = false, name = "short_title") String shortTitle,
+            @RequestParam(required = false) String season,
+            @RequestParam(required = false) String theme,
+            @RequestParam(required = false) String slogan,
+            @RequestParam String stage,
+            @RequestParam(required = false, name = "stage_label") String stageLabel,
+            @RequestParam(defaultValue = "100", name = "participant_limit") Integer participantLimit,
+            @RequestParam(defaultValue = "1", name = "max_submissions_per_user") Integer maxSubmissionsPerUser,
+            @RequestParam(defaultValue = "false", name = "registration_enabled") boolean registrationEnabled,
+            @RequestParam(defaultValue = "false", name = "submission_enabled") boolean submissionEnabled,
+            @RequestParam(defaultValue = "false", name = "voting_enabled") boolean votingEnabled,
+            @RequestParam(required = false, name = "poster_url") String posterUrl,
+            @RequestParam(required = false, name = "group_qr_url") String groupQrUrl,
+            @RequestParam(required = false, name = "qa_group_qr_url") String qaGroupQrUrl,
+            @RequestParam(required = false, name = "claim_qr_url") String claimQrUrl,
+            @RequestParam(required = false, name = "claim_note") String claimNote,
+            @RequestParam(required = false, name = "content_html") String contentHtml,
+            @RequestParam(required = false, name = "prizes_json") String prizesJson,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        try {
+            long activityId = dataService.createActivity(
+                    publicId, title, shortTitle, season, theme, slogan, stage, stageLabel,
+                    participantLimit, maxSubmissionsPerUser,
+                    registrationEnabled, submissionEnabled, votingEnabled,
+                    posterUrl, groupQrUrl, qaGroupQrUrl, claimQrUrl, claimNote,
+                    contentHtml, prizesJson, adminPhone(principal), request);
+            ra.addFlashAttribute("message", "活动已创建");
+            return "redirect:/activities/" + activityId;
+        } catch (RuntimeException ex) {
+            ra.addFlashAttribute("error", ex.getMessage());
+            return "redirect:/activities/new";
+        }
+    }
+
+    @GetMapping("/activities/{activityId}")
+    public String activityDetail(@PathVariable long activityId, Model model) {
+        model.addAttribute("pageTitle", "活动详情");
+        model.addAttribute("activityDashboard", dataService.activityDashboard(activityId));
+        model.addAttribute("activityBasePath", "/activities/" + activityId);
+        model.addAttribute("stages", dataService.activityStages());
+        return "activity-detail";
+    }
+
+    @PostMapping("/activities/{activityId}")
+    public String updateActivityById(
+            @PathVariable long activityId,
+            @RequestParam String title,
+            @RequestParam(required = false, name = "short_title") String shortTitle,
+            @RequestParam(required = false) String season,
+            @RequestParam(required = false) String theme,
+            @RequestParam(required = false) String slogan,
+            @RequestParam String stage,
+            @RequestParam(required = false, name = "stage_label") String stageLabel,
+            @RequestParam(defaultValue = "100", name = "participant_limit") Integer participantLimit,
+            @RequestParam(defaultValue = "1", name = "max_submissions_per_user") Integer maxSubmissionsPerUser,
+            @RequestParam(defaultValue = "false", name = "registration_enabled") boolean registrationEnabled,
+            @RequestParam(defaultValue = "false", name = "submission_enabled") boolean submissionEnabled,
+            @RequestParam(defaultValue = "false", name = "voting_enabled") boolean votingEnabled,
+            @RequestParam(required = false, name = "poster_url") String posterUrl,
+            @RequestParam(required = false, name = "group_qr_url") String groupQrUrl,
+            @RequestParam(required = false, name = "qa_group_qr_url") String qaGroupQrUrl,
+            @RequestParam(required = false, name = "claim_qr_url") String claimQrUrl,
+            @RequestParam(required = false, name = "claim_note") String claimNote,
+            @RequestParam(required = false, name = "content_html") String contentHtml,
+            @RequestParam(required = false, name = "prizes_json") String prizesJson,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateActivity(
+                        activityId, title, shortTitle, season, theme, slogan, stage, stageLabel,
+                        participantLimit, maxSubmissionsPerUser,
+                        registrationEnabled, submissionEnabled, votingEnabled,
+                        posterUrl, groupQrUrl, qaGroupQrUrl, claimQrUrl, claimNote,
+                        contentHtml, prizesJson, adminPhone(principal), request),
+                "活动配置已保存",
+                "/activities/" + activityId);
+    }
+
     @GetMapping("/activity")
     public String activity(Model model) {
         model.addAttribute("pageTitle", "活动管理");
         model.addAttribute("activityDashboard", dataService.activityDashboard());
+        model.addAttribute("activityBasePath", "/activity");
         model.addAttribute("stages", dataService.activityStages());
-        return "activity";
+        return "activity-detail";
     }
 
     @PostMapping("/activity")
@@ -412,6 +546,44 @@ public class AdminPageController {
                 "/activity");
     }
 
+    @PostMapping("/activity/images")
+    public String uploadDefaultActivityImage(
+            @RequestParam String field,
+            @RequestParam("file") MultipartFile file,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        try {
+            AdminDataService.ActivityDashboard dashboard = dataService.activityDashboard();
+            AdminOssStorageService.StoredAsset stored = storageService.uploadActivityImage(file.getBytes(), file.getOriginalFilename());
+            dataService.updateActivityImage(dashboard.activity().id(), field, stored.url(), adminPhone(principal), request);
+            ra.addFlashAttribute("message", "活动图片已上传：" + stored.url());
+        } catch (Exception ex) {
+            ra.addFlashAttribute("error", ex.getMessage());
+        }
+        return "redirect:/activity";
+    }
+
+    @PostMapping("/activities/{activityId}/images")
+    public String uploadActivityImage(
+            @PathVariable long activityId,
+            @RequestParam String field,
+            @RequestParam("file") MultipartFile file,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        try {
+            AdminOssStorageService.StoredAsset stored = storageService.uploadActivityImage(file.getBytes(), file.getOriginalFilename());
+            dataService.updateActivityImage(activityId, field, stored.url(), adminPhone(principal), request);
+            ra.addFlashAttribute("message", "活动图片已上传：" + stored.url());
+        } catch (Exception ex) {
+            ra.addFlashAttribute("error", ex.getMessage());
+        }
+        return "redirect:/activities/" + activityId;
+    }
+
     @GetMapping("/activity/registrations")
     public String activityRegistrations(
             @RequestParam(required = false, name = "participation_mode") String participationMode,
@@ -422,7 +594,31 @@ public class AdminPageController {
             Model model
     ) {
         model.addAttribute("pageTitle", "活动报名");
+        model.addAttribute("activityDashboard", dataService.activityDashboard());
+        model.addAttribute("activityBasePath", "/activity");
         model.addAttribute("registrations", dataService.activityRegistrations(participationMode, status, keyword, page, size));
+        model.addAttribute("modes", dataService.activityParticipationModes());
+        model.addAttribute("statuses", dataService.activityRegistrationStatuses());
+        model.addAttribute("participationMode", participationMode);
+        model.addAttribute("status", status);
+        model.addAttribute("keyword", keyword);
+        return "activity-registrations";
+    }
+
+    @GetMapping("/activities/{activityId}/registrations")
+    public String activityRegistrationsById(
+            @PathVariable long activityId,
+            @RequestParam(required = false, name = "participation_mode") String participationMode,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "活动报名");
+        model.addAttribute("activityDashboard", dataService.activityDashboard(activityId));
+        model.addAttribute("activityBasePath", "/activities/" + activityId);
+        model.addAttribute("registrations", dataService.activityRegistrations(activityId, participationMode, status, keyword, page, size));
         model.addAttribute("modes", dataService.activityParticipationModes());
         model.addAttribute("statuses", dataService.activityRegistrationStatuses());
         model.addAttribute("participationMode", participationMode);
@@ -451,6 +647,27 @@ public class AdminPageController {
                 "/activity/registrations");
     }
 
+    @PostMapping("/activities/{activityId}/registrations/{registrationId}")
+    public String updateActivityRegistrationById(
+            @PathVariable long activityId,
+            @PathVariable long registrationId,
+            @RequestParam String nickname,
+            @RequestParam String wechat,
+            @RequestParam(name = "participation_mode") String participationMode,
+            @RequestParam(required = false, name = "project_idea") String projectIdea,
+            @RequestParam String status,
+            @RequestParam(required = false, name = "admin_note") String adminNote,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateActivityRegistration(registrationId, nickname, wechat, participationMode, projectIdea,
+                        status, adminNote, adminPhone(principal), request),
+                "报名记录已更新",
+                "/activities/" + activityId + "/registrations");
+    }
+
     @GetMapping("/activity/submissions")
     public String activitySubmissions(
             @RequestParam(required = false) String status,
@@ -462,7 +679,33 @@ public class AdminPageController {
             Model model
     ) {
         model.addAttribute("pageTitle", "活动投稿");
+        model.addAttribute("activityDashboard", dataService.activityDashboard());
+        model.addAttribute("activityBasePath", "/activity");
         model.addAttribute("submissions", dataService.activitySubmissions(status, sourceType, keyword, awardOnly, page, size));
+        model.addAttribute("statuses", dataService.activitySubmissionStatuses());
+        model.addAttribute("sourceTypes", dataService.activitySubmissionSourceTypes());
+        model.addAttribute("status", status);
+        model.addAttribute("sourceType", sourceType);
+        model.addAttribute("keyword", keyword);
+        model.addAttribute("awardOnly", awardOnly);
+        return "activity-submissions";
+    }
+
+    @GetMapping("/activities/{activityId}/submissions")
+    public String activitySubmissionsById(
+            @PathVariable long activityId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "source_type") String sourceType,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "false", name = "award_only") boolean awardOnly,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "活动投稿");
+        model.addAttribute("activityDashboard", dataService.activityDashboard(activityId));
+        model.addAttribute("activityBasePath", "/activities/" + activityId);
+        model.addAttribute("submissions", dataService.activitySubmissions(activityId, status, sourceType, keyword, awardOnly, page, size));
         model.addAttribute("statuses", dataService.activitySubmissionStatuses());
         model.addAttribute("sourceTypes", dataService.activitySubmissionSourceTypes());
         model.addAttribute("status", status);
@@ -480,6 +723,14 @@ public class AdminPageController {
                 "/activity/submissions");
     }
 
+    @PostMapping("/activities/{activityId}/submissions/{submissionId}/approve")
+    public String approveActivitySubmissionById(@PathVariable long activityId, @PathVariable long submissionId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        return action(ra,
+                () -> dataService.approveActivitySubmission(submissionId, adminPhone(principal), request),
+                "活动投稿已通过",
+                "/activities/" + activityId + "/submissions");
+    }
+
     @PostMapping("/activity/submissions/{submissionId}/reject")
     public String rejectActivitySubmission(
             @PathVariable long submissionId,
@@ -492,6 +743,21 @@ public class AdminPageController {
                 () -> dataService.rejectActivitySubmission(submissionId, reason, adminPhone(principal), request),
                 "活动投稿已拒绝",
                 "/activity/submissions");
+    }
+
+    @PostMapping("/activities/{activityId}/submissions/{submissionId}/reject")
+    public String rejectActivitySubmissionById(
+            @PathVariable long activityId,
+            @PathVariable long submissionId,
+            @RequestParam(required = false) String reason,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.rejectActivitySubmission(submissionId, reason, adminPhone(principal), request),
+                "活动投稿已拒绝",
+                "/activities/" + activityId + "/submissions");
     }
 
     @PostMapping("/activity/submissions/{submissionId}/update")
@@ -513,10 +779,41 @@ public class AdminPageController {
                 "/activity/submissions");
     }
 
+    @PostMapping("/activities/{activityId}/submissions/{submissionId}/update")
+    public String updateActivitySubmissionById(
+            @PathVariable long activityId,
+            @PathVariable long submissionId,
+            @RequestParam String status,
+            @RequestParam(required = false) String title,
+            @RequestParam(required = false) String excerpt,
+            @RequestParam(required = false, name = "review_suggestion") String reviewSuggestion,
+            @RequestParam(required = false, name = "admin_note") String adminNote,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateActivitySubmission(submissionId, status, title, excerpt, reviewSuggestion,
+                        adminNote, adminPhone(principal), request),
+                "活动投稿已更新",
+                "/activities/" + activityId + "/submissions");
+    }
+
     @GetMapping("/activity/awards")
     public String activityAwards(Model model) {
         model.addAttribute("pageTitle", "活动奖项");
         model.addAttribute("awardsData", dataService.activityAwards());
+        model.addAttribute("activityBasePath", "/activity");
+        model.addAttribute("awardTypes", dataService.activityAwardTypes());
+        model.addAttribute("claimStatuses", dataService.activityClaimStatuses());
+        return "activity-awards";
+    }
+
+    @GetMapping("/activities/{activityId}/awards")
+    public String activityAwardsById(@PathVariable long activityId, Model model) {
+        model.addAttribute("pageTitle", "活动奖项");
+        model.addAttribute("awardsData", dataService.activityAwards(activityId));
+        model.addAttribute("activityBasePath", "/activities/" + activityId);
         model.addAttribute("awardTypes", dataService.activityAwardTypes());
         model.addAttribute("claimStatuses", dataService.activityClaimStatuses());
         return "activity-awards";
@@ -543,12 +840,42 @@ public class AdminPageController {
                 "/activity/awards");
     }
 
+    @PostMapping("/activities/{activityId}/awards/save")
+    public String saveActivityAwardById(
+            @PathVariable long activityId,
+            @RequestParam(required = false, name = "award_id") Long awardId,
+            @RequestParam(name = "submission_id") long submissionId,
+            @RequestParam(name = "award_type") String awardType,
+            @RequestParam(required = false, name = "award_rank") Integer awardRank,
+            @RequestParam(name = "award_title") String awardTitle,
+            @RequestParam(required = false, name = "prize_value") String prizeValue,
+            @RequestParam(required = false, name = "judge_score") Integer judgeScore,
+            @RequestParam(required = false, name = "judge_note") String judgeNote,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.saveActivityAward(activityId, awardId, submissionId, awardType, awardRank, awardTitle,
+                        prizeValue, judgeScore, judgeNote, adminPhone(principal), request),
+                "奖项已保存",
+                "/activities/" + activityId + "/awards");
+    }
+
     @PostMapping("/activity/awards/{awardId}/delete")
     public String deleteActivityAward(@PathVariable long awardId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra,
                 () -> dataService.deleteActivityAward(awardId, adminPhone(principal), request),
                 "奖项已删除",
                 "/activity/awards");
+    }
+
+    @PostMapping("/activities/{activityId}/awards/{awardId}/delete")
+    public String deleteActivityAwardById(@PathVariable long activityId, @PathVariable long awardId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        return action(ra,
+                () -> dataService.deleteActivityAward(awardId, adminPhone(principal), request),
+                "奖项已删除",
+                "/activities/" + activityId + "/awards");
     }
 
     @PostMapping("/activity/awards/publish")
@@ -559,12 +886,28 @@ public class AdminPageController {
                 "/activity/awards");
     }
 
+    @PostMapping("/activities/{activityId}/awards/publish")
+    public String publishActivityAwardsById(@PathVariable long activityId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        return action(ra,
+                () -> dataService.publishActivityAwards(activityId, adminPhone(principal), request),
+                "获奖结果已发布",
+                "/activities/" + activityId + "/awards");
+    }
+
     @PostMapping("/activity/awards/sync-featured")
     public String syncActivityFeatured(Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra,
                 () -> dataService.syncActivityFeatured(adminPhone(principal), request),
                 "获奖作品已标记为精选同步",
                 "/activity/awards");
+    }
+
+    @PostMapping("/activities/{activityId}/awards/sync-featured")
+    public String syncActivityFeaturedById(@PathVariable long activityId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        return action(ra,
+                () -> dataService.syncActivityFeatured(activityId, adminPhone(principal), request),
+                "获奖作品已标记为精选同步",
+                "/activities/" + activityId + "/awards");
     }
 
     @PostMapping("/activity/awards/{awardId}/claim")
@@ -580,6 +923,97 @@ public class AdminPageController {
                 () -> dataService.updateAwardClaim(awardId, claimStatus, claimNote, adminPhone(principal), request),
                 "领奖状态已更新",
                 "/activity/awards");
+    }
+
+    @PostMapping("/activities/{activityId}/awards/{awardId}/claim")
+    public String updateActivityAwardClaimById(
+            @PathVariable long activityId,
+            @PathVariable long awardId,
+            @RequestParam(name = "claim_status") String claimStatus,
+            @RequestParam(required = false, name = "claim_note") String claimNote,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateAwardClaim(awardId, claimStatus, claimNote, adminPhone(principal), request),
+                "领奖状态已更新",
+                "/activities/" + activityId + "/awards");
+    }
+
+    @GetMapping("/billing")
+    public String billing(
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "订阅账本");
+        model.addAttribute("summary", dataService.billingSummary(from, to));
+        model.addAttribute("from", from);
+        model.addAttribute("to", to);
+        return "billing-ledger";
+    }
+
+    @GetMapping("/billing/orders")
+    public String paymentOrders(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "product_type") String productType,
+            @RequestParam(required = false, name = "plan_id") String planId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "支付订单");
+        model.addAttribute("orders", dataService.paymentOrders(status, productType, planId, keyword, from, to, page, size));
+        model.addAttribute("statuses", dataService.paymentStatuses());
+        model.addAttribute("productTypes", dataService.paymentProductTypes());
+        model.addAttribute("plans", dataService.membershipPlans());
+        model.addAttribute("status", status);
+        model.addAttribute("productType", productType);
+        model.addAttribute("planId", planId);
+        model.addAttribute("keyword", keyword);
+        model.addAttribute("from", from);
+        model.addAttribute("to", to);
+        return "payment-orders";
+    }
+
+    @GetMapping("/billing/memberships")
+    public String memberships(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "plan_id") String planId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "订阅会员");
+        model.addAttribute("memberships", dataService.memberships(status, planId, keyword, page, size));
+        model.addAttribute("statuses", dataService.membershipStatuses());
+        model.addAttribute("plans", dataService.membershipPlans());
+        model.addAttribute("status", status);
+        model.addAttribute("planId", planId);
+        model.addAttribute("keyword", keyword);
+        return "memberships";
+    }
+
+    @GetMapping("/billing/lychee-ledger")
+    public String lycheeLedger(
+            @RequestParam(required = false, name = "user_id") Long userId,
+            @RequestParam(required = false) String type,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "荔枝流水");
+        model.addAttribute("ledger", dataService.lycheeLedger(userId, type, keyword, page, size));
+        model.addAttribute("userId", userId);
+        model.addAttribute("type", type);
+        model.addAttribute("keyword", keyword);
+        return "lychee-ledger";
     }
 
     @GetMapping("/html-templates")

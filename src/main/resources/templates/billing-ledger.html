@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('订阅账本')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('订阅账本')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/billing}" method="get">
+      <input type="date" name="from" th:value="${from}">
+      <input type="date" name="to" th:value="${to}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/billing/orders(status='PAID')}">订单明细</a>
+      <a class="button secondary" th:href="@{/billing/memberships(status='ACTIVE')}">订阅会员</a>
+      <a class="button secondary" th:href="@{/billing/lychee-ledger}">荔枝流水</a>
+    </form>
+    <section class="stats">
+      <div class="stat">成功订单<strong th:text="${summary.paidOrderCount}">0</strong></div>
+      <div class="stat">总收入<strong th:text="${'¥' + summary.totalAmountYuan()}">¥0.00</strong></div>
+      <div class="stat">会员收入<strong th:text="${'¥' + summary.membershipAmountYuan()}">¥0.00</strong></div>
+      <div class="stat">荔枝充值<strong th:text="${'¥' + summary.lycheeTopupAmountYuan()}">¥0.00</strong></div>
+      <div class="stat">订阅人数<strong th:text="${summary.subscribedUserCount}">0</strong></div>
+      <div class="stat">有效订阅<strong th:text="${summary.activeMembershipCount}">0</strong></div>
+    </section>
+    <section class="card">
+      <h2>有效订阅套餐分布</h2>
+      <table>
+        <thead><tr><th>套餐</th><th>人数</th></tr></thead>
+        <tbody>
+        <tr th:each="plan : ${summary.planStats}">
+          <td th:text="${plan.planId}"></td>
+          <td th:text="${plan.userCount}"></td>
+        </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('支付订单')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('支付订单')}"></div>
+    <form class="filters" th:action="@{/billing/orders}" method="get">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == status}"></option>
+      </select>
+      <select name="product_type">
+        <option value="">全部商品</option>
+        <option th:each="type : ${productTypes}" th:value="${type}" th:text="${type}" th:selected="${type == productType}"></option>
+      </select>
+      <select name="plan_id">
+        <option value="">全部套餐</option>
+        <option th:each="plan : ${plans}" th:value="${plan}" th:text="${plan}" th:selected="${plan == planId}"></option>
+      </select>
+      <input type="date" name="from" th:value="${from}">
+      <input type="date" name="to" th:value="${to}">
+      <input name="keyword" placeholder="手机号、昵称、订单号" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/billing}">账本汇总</a>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>用户</th><th>商品</th><th>状态</th><th>金额</th><th>支付信息</th><th>时间</th></tr></thead>
+      <tbody>
+      <tr th:each="order : ${orders.items}">
+        <td>
+          <span th:text="${order.id}"></span>
+          <div class="muted" th:text="${order.publicId}"></div>
+        </td>
+        <td>
+          <a th:href="@{/users/{id}(id=${order.userId})}" th:text="${order.userNickname ?: order.userPhone}"></a>
+          <div class="muted" th:text="${order.userPhone}"></div>
+        </td>
+        <td>
+          <span class="badge" th:text="${order.productType}"></span>
+          <div th:text="${order.planId ?: '-'}"></div>
+          <div class="muted" th:if="${order.grantLycheeAmount > 0}" th:text="${'赠送荔枝 ' + order.grantLycheeAmount}"></div>
+        </td>
+        <td><span class="badge" th:text="${order.status}"></span></td>
+        <td th:text="${'¥' + order.amountYuan()}"></td>
+        <td>
+          <div th:text="${order.outTradeNo}"></div>
+          <div class="muted" th:text="${order.payChannel}"></div>
+          <div class="muted" th:text="${order.wechatTransactionId ?: ''}"></div>
+          <div class="muted" th:if="${order.errorCode}" th:text="${order.errorCode + ' ' + order.errorMessage}"></div>
+        </td>
+        <td>
+          <div>创建：<span th:text="${#temporals.format(order.createdAt, 'yyyy-MM-dd HH:mm')}"></span></div>
+          <div>支付：<span th:text="${order.paidAt == null ? '-' : #temporals.format(order.paidAt, 'yyyy-MM-dd HH:mm')}"></span></div>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${orders}, '/billing/orders')}"></div>
+  </main>
+</div>
+</body>
+</html>

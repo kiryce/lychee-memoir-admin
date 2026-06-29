@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('订阅会员')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('订阅会员')}"></div>
+    <form class="filters" th:action="@{/billing/memberships}" method="get">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="s : ${statuses}" th:value="${s}" th:text="${s}" th:selected="${s == status}"></option>
+      </select>
+      <select name="plan_id">
+        <option value="">全部套餐</option>
+        <option th:each="plan : ${plans}" th:value="${plan}" th:text="${plan}" th:selected="${plan == planId}"></option>
+      </select>
+      <input name="keyword" placeholder="手机号、昵称、用户 ID" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/billing}">账本汇总</a>
+    </form>
+    <table>
+      <thead><tr><th>ID</th><th>用户</th><th>套餐</th><th>状态</th><th>每日荔枝</th><th>周期</th><th>更新时间</th></tr></thead>
+      <tbody>
+      <tr th:each="item : ${memberships.items}">
+        <td th:text="${item.id}"></td>
+        <td>
+          <a th:href="@{/users/{id}(id=${item.userId})}" th:text="${item.userNickname ?: item.userPhone}"></a>
+          <div class="muted" th:text="${item.userPhone}"></div>
+        </td>
+        <td th:text="${item.planId}"></td>
+        <td><span class="badge" th:text="${item.status}"></span></td>
+        <td th:text="${item.dailyRewardAmount}"></td>
+        <td>
+          <div th:text="${#temporals.format(item.startedAt, 'yyyy-MM-dd HH:mm')}"></div>
+          <div th:text="${#temporals.format(item.expiresAt, 'yyyy-MM-dd HH:mm')}"></div>
+        </td>
+        <td th:text="${#temporals.format(item.updatedAt, 'yyyy-MM-dd HH:mm')}"></td>
+      </tr>
+      </tbody>
+    </table>
+    <div th:replace="~{fragments :: pager(${memberships}, '/billing/memberships')}"></div>
+  </main>
+</div>
+</body>
+</html>
