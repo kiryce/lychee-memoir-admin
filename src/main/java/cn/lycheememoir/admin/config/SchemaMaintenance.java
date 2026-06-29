@@ -92,12 +92,17 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_sort_order integer NOT NULL DEFAULT 0");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_featured boolean NOT NULL DEFAULT false");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS templated_at timestamp");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS featured boolean NOT NULL DEFAULT false");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS featured_sort_order integer NOT NULL DEFAULT 0");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS featured_at timestamp");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS review_required boolean NOT NULL DEFAULT false");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS risk_flags jsonb NOT NULL DEFAULT '[]'::jsonb");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS external_assets_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb");
         jdbcTemplate.execute("UPDATE public.alumni_post SET template_enabled = false WHERE template_enabled IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET template_sort_order = 0 WHERE template_sort_order IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET template_featured = false WHERE template_featured IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET featured = false WHERE featured IS NULL");
+        jdbcTemplate.execute("UPDATE public.alumni_post SET featured_sort_order = 0 WHERE featured_sort_order IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET review_required = false WHERE review_required IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET risk_flags = '[]'::jsonb WHERE risk_flags IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET external_assets_snapshot = '[]'::jsonb WHERE external_assets_snapshot IS NULL");
@@ -112,6 +117,21 @@ public class SchemaMaintenance implements ApplicationRunner {
                 ON public.alumni_post(template_featured DESC, template_sort_order ASC, templated_at DESC)
                 WHERE template_enabled = true
                   AND content_type = 'HTML'
+                  AND status = 'APPROVED'
+                """);
+        jdbcTemplate.execute("""
+                UPDATE public.alumni_post
+                SET featured = false,
+                    featured_at = NULL,
+                    featured_sort_order = 0
+                WHERE featured = true
+                  AND (content_type <> 'AI_TOOL' OR status <> 'APPROVED')
+                """);
+        jdbcTemplate.execute("""
+                CREATE INDEX IF NOT EXISTS idx_alumni_post_featured_ai_tool
+                ON public.alumni_post(featured_sort_order ASC, featured_at DESC, id DESC)
+                WHERE featured = true
+                  AND content_type = 'AI_TOOL'
                   AND status = 'APPROVED'
                 """);
     }

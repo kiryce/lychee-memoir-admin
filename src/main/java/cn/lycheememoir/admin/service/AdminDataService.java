@@ -657,12 +657,50 @@ public class AdminDataService {
 
     @Transactional
     public void syncActivityFeatured(long activityId, String actorPhone, HttpServletRequest request) {
+        jdbcTemplate.update("""
+                update public.activity_submission
+                set featured_synced = false,
+                    updated_at = CURRENT_TIMESTAMP
+                where activity_id = ?
+                  and featured_synced = true
+                """, activityId);
         int updated = jdbcTemplate.update("""
+                with ranked as (
+                    select s.id as submission_id,
+                           p.id as post_id,
+                           row_number() over (order by aw.award_rank asc nulls last, aw.id asc) - 1 as sort_order
+                    from public.activity_award aw
+                    join public.activity_submission s on s.id = aw.submission_id
+                    join public.alumni_post p on p.id = s.post_id
+                    where aw.activity_id = ?
+                      and s.status = 'APPROVED'
+                      and p.status = 'APPROVED'
+                      and p.content_type = 'AI_TOOL'
+                )
+                update public.alumni_post p
+                set featured = true,
+                    featured_sort_order = ranked.sort_order,
+                    featured_at = coalesce(p.featured_at, CURRENT_TIMESTAMP),
+                    updated_at = CURRENT_TIMESTAMP
+                from ranked
+                where p.id = ranked.post_id
+                """, activityId);
+        jdbcTemplate.update("""
+                with ranked as (
+                    select s.id as submission_id
+                    from public.activity_award aw
+                    join public.activity_submission s on s.id = aw.submission_id
+                    join public.alumni_post p on p.id = s.post_id
+                    where aw.activity_id = ?
+                      and s.status = 'APPROVED'
+                      and p.status = 'APPROVED'
+                      and p.content_type = 'AI_TOOL'
+                )
                 update public.activity_submission s
                 set featured_synced = true,
                     updated_at = CURRENT_TIMESTAMP
-                where s.activity_id = ?
-                  and exists (select 1 from public.activity_award aw where aw.submission_id = s.id)
+                from ranked
+                where s.id = ranked.submission_id
                 """, activityId);
         auditService.record(actorPhone, "SYNC_ACTIVITY_FEATURED", "activity_config", activityId, "count=" + updated, request);
     }
@@ -710,6 +748,8 @@ public class AdminDataService {
                        tool.public_id as ai_tool_id, tool.title as ai_tool_title, tool.category as ai_tool_category,
                        tool.cover_url as ai_tool_cover_url, tool.active_version_public_id as ai_tool_active_version_id,
                        u.id as author_id, u.phone as author_phone, u.nickname as author_nickname,
+                       coalesce(p.featured, false) as featured, coalesce(p.featured_sort_order, 0) as featured_sort_order,
+                       p.featured_at,
                        p.created_at, p.updated_at,
                        (select count(*) from public.post_like pl where pl.post_id = p.id) as like_count,
                        (select count(*) from public.post_comment pc where pc.post_id = p.id) as comment_count
@@ -725,6 +765,8 @@ public class AdminDataService {
                        tool.category as ai_tool_category, tool.cover_url as ai_tool_cover_url,
                        tool.active_version_public_id as ai_tool_active_version_id,
                        coalesce(p.images::text, '[]') as images,
+                       coalesce(p.featured, false) as featured, coalesce(p.featured_sort_order, 0) as featured_sort_order,
+                       p.featured_at,
                        coalesce(p.review_required, false) as review_required,
                        coalesce(p.risk_flags::text, '[]') as risk_flags,
                        u.id as author_id, u.phone as author_phone, u.nickname as author_nickname, u.avatar_url,
@@ -765,6 +807,39 @@ public class AdminDataService {
     }
 
     @Transactional
+    public void featurePost(long postId, Integer sortOrder, String actorPhone, HttpServletRequest request) {
+        int normalizedSortOrder = sortOrder == null ? 0 : sortOrder;
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set featured = true,
+                    featured_sort_order = ?,
+                    featured_at = coalesce(featured_at, CURRENT_TIMESTAMP),
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                  and status = 'APPROVED'
+                  and content_type = 'AI_TOOL'
+                """, normalizedSortOrder, postId);
+        if (updated == 0) {
+            throw new IllegalArgumentException("只有已通过的 AI 工具帖子可以设为精选");
+        }
+        auditService.record(actorPhone, "FEATURE_AI_TOOL_POST", "post", postId, "sortOrder=" + normalizedSortOrder, request);
+    }
+
+    @Transactional
+    public void unfeaturePost(long postId, String actorPhone, HttpServletRequest request) {
+        int updated = jdbcTemplate.update("""
+                update public.alumni_post
+                set featured = false,
+                    featured_sort_order = 0,
+                    featured_at = null,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, postId);
+        requireUpdated(updated, "帖子不存在");
+        auditService.record(actorPhone, "UNFEATURE_AI_TOOL_POST", "post", postId, null, request);
+    }
+
+    @Transactional
     public void deletePost(long postId, String actorPhone, HttpServletRequest request) {
         Long aiToolPublicationId = jdbcTemplate.query("""
                 select ai_tool_publication_id
@@ -773,7 +848,11 @@ public class AdminDataService {
                 """, rs -> rs.next() ? rs.getObject("ai_tool_publication_id", Long.class) : null, postId);
         int updated = jdbcTemplate.update("""
                 update public.alumni_post
-                set status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+                set status = 'DELETED',
+                    featured = false,
+                    featured_sort_order = 0,
+                    featured_at = null,
+                    updated_at = CURRENT_TIMESTAMP
                 where id = ?
                 """, postId);
         requireUpdated(updated, "帖子不存在");
@@ -1570,6 +1649,9 @@ public class AdminDataService {
                 rs.getLong("author_id"),
                 rs.getString("author_phone"),
                 rs.getString("author_nickname"),
+                rs.getBoolean("featured"),
+                rs.getInt("featured_sort_order"),
+                rs.getObject("featured_at", LocalDateTime.class),
                 rs.getLong("like_count"),
                 rs.getLong("comment_count"),
                 rs.getObject("created_at", LocalDateTime.class),
@@ -1615,6 +1697,9 @@ public class AdminDataService {
                 rs.getString("ai_tool_cover_url"),
                 rs.getString("ai_tool_active_version_id"),
                 readJsonStringList(rs.getString("images")),
+                rs.getBoolean("featured"),
+                rs.getInt("featured_sort_order"),
+                rs.getObject("featured_at", LocalDateTime.class),
                 rs.getBoolean("review_required"),
                 readJsonStringList(rs.getString("risk_flags")),
                 externalScripts(rs.getString("body")),
@@ -2354,6 +2439,9 @@ public class AdminDataService {
             long authorId,
             String authorPhone,
             String authorNickname,
+            boolean featured,
+            int featuredSortOrder,
+            LocalDateTime featuredAt,
             long likeCount,
             long commentCount,
             LocalDateTime createdAt,
@@ -2404,6 +2492,9 @@ public class AdminDataService {
             String aiToolCoverUrl,
             String aiToolActiveVersionId,
             List<String> images,
+            boolean featured,
+            int featuredSortOrder,
+            LocalDateTime featuredAt,
             boolean reviewRequired,
             List<String> riskFlags,
             List<String> externalScripts,
@@ -2423,7 +2514,7 @@ public class AdminDataService {
             return new PostDetail(
                     id, contentType, body, plainBody, status, category,
                     rejectReason, aiToolId, aiToolTitle, aiToolDescription, aiToolCategory, aiToolCoverUrl, aiToolActiveVersionId,
-                    images, reviewRequired, riskFlags,
+                    images, featured, featuredSortOrder, featuredAt, reviewRequired, riskFlags,
                     externalScripts, externalStylesheets, externalAssets, records, authorId, authorPhone, authorNickname, avatarUrl,
                     likeCount, commentCount, createdAt, updatedAt
             );

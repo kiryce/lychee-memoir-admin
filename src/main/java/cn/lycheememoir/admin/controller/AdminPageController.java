@@ -87,6 +87,28 @@ public class AdminPageController {
         return action(ra, () -> dataService.rejectPost(postId, reason, adminPhone(principal), request), "帖子已拒绝", "/posts/" + postId);
     }
 
+    @PostMapping("/posts/{postId}/feature")
+    public String featurePost(
+            @PathVariable long postId,
+            @RequestParam(required = false, name = "featured_sort_order") Integer featuredSortOrder,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.featurePost(postId, featuredSortOrder, adminPhone(principal), request),
+                "AI 工具帖子已设为精选",
+                "/posts/" + postId);
+    }
+
+    @PostMapping("/posts/{postId}/unfeature")
+    public String unfeaturePost(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        return action(ra,
+                () -> dataService.unfeaturePost(postId, adminPhone(principal), request),
+                "AI 工具帖子已取消精选",
+                "/posts/" + postId);
+    }
+
     @PostMapping("/posts/{postId}/delete")
     public String deletePost(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra, () -> dataService.deletePost(postId, adminPhone(principal), request), "帖子已删除", "/posts");

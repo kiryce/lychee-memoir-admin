@@ -21,7 +21,7 @@
     </form>
     <table>
       <thead>
-      <tr><th>ID</th><th>内容</th><th>作者</th><th>状态</th><th>数据</th><th>时间</th><th>操作</th></tr>
+      <tr><th>ID</th><th>内容</th><th>作者</th><th>状态</th><th>精选</th><th>数据</th><th>时间</th><th>操作</th></tr>
       </thead>
       <tbody>
       <tr th:each="post : ${posts.items}">
@@ -36,6 +36,11 @@
         </td>
         <td><a th:href="@{/users/{id}(id=${post.authorId})}" th:text="${post.authorNickname ?: post.authorPhone}"></a></td>
         <td><span th:class="'badge ' + ${#strings.toLowerCase(post.status)}" th:text="${post.status}"></span></td>
+        <td>
+          <span class="badge active" th:if="${post.featured}">精选</span>
+          <span class="muted" th:unless="${post.featured}">-</span>
+          <div class="muted" th:if="${post.featured}" th:text="'排序 ' + ${post.featuredSortOrder}"></div>
+        </td>
         <td><span th:text="${post.likeCount}"></span> 赞 / <span th:text="${post.commentCount}"></span> 评</td>
         <td th:text="${#temporals.format(post.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
         <td><a class="button secondary" th:href="@{/posts/{id}(id=${post.id})}">查看</a></td>
