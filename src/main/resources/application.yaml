@@ -58,8 +58,6 @@ admin:
     oss-managed-public-base-urls: ${OSS_MANAGED_PUBLIC_BASE_URLS:}
     oss-cors-auto-configure: ${OSS_CORS_AUTO_CONFIGURE:true}
     oss-cors-allowed-origins: ${OSS_CORS_ALLOWED_ORIGINS:null,https://lychee-memoir.cn,https://www.lychee-memoir.cn,http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:3000}
-  html-project:
-    upload-author-phone: ${ADMIN_HTML_UPLOAD_AUTHOR_PHONE:}
   html-cover:
     enabled: ${ADMIN_HTML_COVER_ENABLED:false}
     base-url: ${ADMIN_HTML_COVER_BASE_URL:${HTML_COVER_BASE_URL:http://127.0.0.1:8080}}
@@ -68,19 +66,3 @@ admin:
     viewport-width: ${ADMIN_HTML_COVER_VIEWPORT_WIDTH:1200}
     viewport-height: ${ADMIN_HTML_COVER_VIEWPORT_HEIGHT:900}
     wait-after-load-millis: ${ADMIN_HTML_COVER_WAIT_AFTER_LOAD_MILLIS:1500}
-  knowledge-import:
-    api-jar-path: ${ADMIN_IMPORT_API_JAR_PATH:/opt/lychee-memoir-api-0.0.1-SNAPSHOT.jar}
-    runtime-env-path: ${ADMIN_IMPORT_RUNTIME_ENV_PATH:/opt/lychee/runtime.env}
-    excel-path: ${ADMIN_IMPORT_EXCEL_PATH:/opt/lychee/imports/szu_board_20250101_20260522.xlsx}
-    log-path: ${ADMIN_IMPORT_LOG_PATH:/opt/lychee/szu-board-import.log}
-    pid-path: ${ADMIN_IMPORT_PID_PATH:/opt/lychee/szu-board-import.pid}
-    java-bin: ${ADMIN_IMPORT_JAVA_BIN:java}
-    user-health-url: ${ADMIN_IMPORT_USER_HEALTH_URL:http://127.0.0.1:8080/actuator/health}
-    import-port: ${ADMIN_IMPORT_PORT:18080}
-    nice: ${ADMIN_IMPORT_NICE:15}
-    active-processor-count: ${ADMIN_IMPORT_ACTIVE_PROCESSOR_COUNT:1}
-    hikari-max-pool-size: ${ADMIN_IMPORT_HIKARI_MAX_POOL_SIZE:2}
-    doc-delay-ms: ${ADMIN_IMPORT_DOC_DELAY_MS:800}
-    embedding-batch-size: ${ADMIN_IMPORT_EMBEDDING_BATCH_SIZE:5}
-    embedding-batch-delay-ms: ${ADMIN_IMPORT_EMBEDDING_BATCH_DELAY_MS:2000}
-    embedding-max-chunks-per-run: ${ADMIN_IMPORT_EMBEDDING_MAX_CHUNKS_PER_RUN:0}

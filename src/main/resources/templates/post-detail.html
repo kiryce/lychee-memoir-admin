@@ -30,8 +30,6 @@
           <img class="avatar small" th:if="${post.avatarUrl}" th:src="${post.avatarUrl}" alt="">
           <a th:href="@{/users/{id}(id=${post.authorId})}" th:text="${post.authorNickname ?: post.authorPhone}"></a>
         </p>
-        <p>校区地点：<span th:text="${post.campusId}"></span> / <span th:text="${post.placeName ?: post.placeId}"></span></p>
-        <p>坐标：<span th:text="${post.lng}"></span>, <span th:text="${post.lat}"></span></p>
         <p>类型：<span th:text="${post.contentType}"></span> / <span th:text="${post.category}"></span></p>
         <div th:if="${post.contentType == 'AI_TOOL'}">
           <h3>AI 工具信息</h3>
@@ -59,7 +57,6 @@
           <p>重点审查项：</p>
           <span class="badge review" th:each="flag : ${post.riskFlags}" th:text="${flag}"></span>
         </div>
-        <p>模板：<span th:class="${post.templateEnabled} ? 'badge active' : 'badge'" th:text="${post.templateEnabled} ? '已启用' : '未启用'"></span></p>
         <div th:if="${!#lists.isEmpty(post.images)}">
           <p>帖子图片：</p>
           <div class="thumbs">
@@ -90,28 +87,6 @@
           <button class="secondary" type="submit">拒绝帖子</button>
         </form>
       </div>
-      <div class="card" th:if="${post.contentType == 'HTML' && post.status == 'APPROVED'}">
-        <h2>HTML 模板设置</h2>
-        <form th:action="@{/posts/{id}/template(id=${post.id})}" method="post">
-          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
-          <label>模板标题</label>
-          <input name="title" th:value="${post.templateTitle}" placeholder="例如：雨夜图书馆回忆页">
-          <label>模板描述</label>
-          <textarea name="description" th:text="${post.templateDescription}" placeholder="简短说明适合什么场景"></textarea>
-          <div class="form-row">
-            <input name="sort_order" type="number" th:value="${post.templateSortOrder}" placeholder="排序值">
-            <label class="checkbox-line">
-              <input name="featured" type="checkbox" value="true" th:checked="${post.templateFeatured}">
-              精选
-            </label>
-          </div>
-          <button type="submit" th:text="${post.templateEnabled} ? '更新模板' : '设为模板'">设为模板</button>
-        </form>
-        <form th:if="${post.templateEnabled}" th:action="@{/posts/{id}/template/disable(id=${post.id})}" method="post">
-          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
-          <button class="secondary" type="submit">取消模板</button>
-        </form>
-      </div>
       <div class="card">
         <h2>内容预览</h2>
         <div th:if="${post.contentType == 'AI_TOOL'}">
@@ -134,30 +109,6 @@
           <div th:if="${!#lists.isEmpty(post.externalAssets)}">
             <h3>外部资源</h3>
             <div class="pre muted" th:each="asset : ${post.externalAssets}" th:text="${asset}"></div>
-          </div>
-          <div th:if="${!#lists.isEmpty(post.mirroredAssets)}">
-            <h3>镜像资源与重点审查</h3>
-            <table>
-              <thead>
-              <tr><th>类型</th><th>状态</th><th>原地址</th><th>OSS 地址</th><th>风险</th><th>说明</th></tr>
-              </thead>
-              <tbody>
-              <tr th:each="asset : ${post.mirroredAssets}">
-                <td th:text="${asset.resourceType}"></td>
-                <td><span class="badge" th:text="${asset.status}"></span></td>
-                <td class="break muted" th:text="${asset.originalUrl}"></td>
-                <td class="break">
-                  <a th:if="${asset.ossUrl}" th:href="${asset.ossUrl}" target="_blank" rel="noreferrer" th:text="${asset.ossUrl}"></a>
-                  <span th:unless="${asset.ossUrl}" class="muted">-</span>
-                </td>
-                <td>
-                  <span class="badge review" th:each="flag : ${asset.riskFlags}" th:text="${flag}"></span>
-                </td>
-                <td class="muted" th:text="${asset.errorMessage} ?: '-'"></td>
-              </tr>
-              </tbody>
-            </table>
-            <p class="muted">管理员上传会直接发布；这里的 JS、iframe、镜像失败和协议问题用于人工重点检查。</p>
           </div>
         </div>
         <div th:if="${post.contentType != 'HTML' && post.contentType != 'AI_TOOL'}" class="pre" th:text="${post.body}"></div>

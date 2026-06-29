@@ -1,6 +1,5 @@
 package cn.lycheememoir.admin.service;
 
-import cn.lycheememoir.admin.config.AdminProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,8 +21,6 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class AdminDataService {
@@ -35,7 +32,6 @@ public class AdminDataService {
     private static final List<String> POST_CATEGORIES = List.of("SECOND_HAND", "TUTORING", "QNA", "RENTAL", "OTHER");
     private static final List<String> AI_TOOL_CATEGORIES = List.of("ARTWORK", "PROFILE", "UTILITY", "GAME", "EXPERIMENT");
     private static final List<String> COMMENT_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
-    private static final List<String> KNOWLEDGE_STATUSES = List.of("ACTIVE", "DISABLED", "ARCHIVED");
     private static final String DEFAULT_ACTIVITY_ID = "aha-s1";
     private static final List<String> ACTIVITY_STAGES = List.of("REGISTRATION", "BUILDING", "REVIEW_VOTING", "AWARDED");
     private static final List<String> ACTIVITY_PARTICIPATION_MODES = List.of("SOLO", "TEAM", "MATCH");
@@ -58,21 +54,15 @@ public class AdminDataService {
     private final JdbcTemplate jdbcTemplate;
     private final AdminAuditService auditService;
     private final ObjectMapper objectMapper;
-    private final AdminProperties properties;
-    private final AdminHtmlCoverCaptureService htmlCoverCaptureService;
 
     public AdminDataService(
             JdbcTemplate jdbcTemplate,
             AdminAuditService auditService,
-            ObjectMapper objectMapper,
-            AdminProperties properties,
-            AdminHtmlCoverCaptureService htmlCoverCaptureService
+            ObjectMapper objectMapper
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
-        this.properties = properties;
-        this.htmlCoverCaptureService = htmlCoverCaptureService;
     }
 
     public Dashboard dashboard() {
@@ -83,9 +73,7 @@ public class AdminDataService {
                 count("select count(*) from public.app_user where deleted_at is null and created_at >= CURRENT_DATE"),
                 count("select count(*) from public.alumni_post where created_at >= CURRENT_DATE"),
                 count("select count(*) from public.post_comment where created_at >= CURRENT_DATE"),
-                count("select count(*) from public.ai_usage_ledger where created_at >= CURRENT_DATE"),
-                count("select count(*) from public.knowledge_document"),
-                count("select count(*) from public.campus_place where enabled = true")
+                count("select count(*) from public.ai_usage_ledger where created_at >= CURRENT_DATE")
         );
     }
 
@@ -693,19 +681,15 @@ public class AdminDataService {
         auditService.record(actorPhone, "UPDATE_ACTIVITY_CLAIM", "activity_award", awardId, "status=" + normalizedStatus, request);
     }
 
-    public PageResult<PostRow> posts(String status, String campusId, String keyword, Boolean template, String contentType, int page, int size) {
+    public PageResult<PostRow> posts(String status, String keyword, String contentType, int page, int size) {
         SqlParts parts = new SqlParts("""
                 from public.alumni_post p
                 join public.app_user u on u.id = p.author_id
-                left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
                 left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 where 1 = 1
                 """);
         if (hasText(status)) {
             parts.add("and p.status = ?", status.trim().toUpperCase(Locale.ROOT));
-        }
-        if (hasText(campusId)) {
-            parts.add("and p.campus_id = ?", campusId.trim());
         }
         if (hasText(contentType)) {
             parts.add("and p.content_type = ?", contentType.trim().toUpperCase(Locale.ROOT));
@@ -714,21 +698,17 @@ public class AdminDataService {
             String like = "%" + keyword.trim() + "%";
             parts.add("""
                     and (
-                        p.body ilike ? or p.plain_body ilike ? or p.template_title ilike ?
+                        p.body ilike ? or p.plain_body ilike ?
                         or tool.title ilike ? or tool.description ilike ?
-                        or u.phone ilike ? or u.nickname ilike ? or cp.place_name ilike ?
+                        or u.phone ilike ? or u.nickname ilike ?
                     )
-                    """, like, like, like, like, like, like, like, like);
-        }
-        if (template != null) {
-            parts.add("and p.template_enabled = ?", template);
+                    """, like, like, like, like, like, like);
         }
         String select = """
-                select p.id, p.campus_id, p.place_id, cp.place_name, p.content_type, p.status, p.category,
+                select p.id, p.content_type, p.status, p.category,
                        left(coalesce(p.plain_body, p.body), 180) as excerpt,
                        tool.public_id as ai_tool_id, tool.title as ai_tool_title, tool.category as ai_tool_category,
                        tool.cover_url as ai_tool_cover_url, tool.active_version_public_id as ai_tool_active_version_id,
-                       coalesce(p.template_enabled, false) as template_enabled,
                        u.id as author_id, u.phone as author_phone, u.nickname as author_nickname,
                        p.created_at, p.updated_at,
                        (select count(*) from public.post_like pl where pl.post_id = p.id) as like_count,
@@ -739,7 +719,7 @@ public class AdminDataService {
 
     public PostDetail postDetail(long postId) {
         PostDetail detail = jdbcTemplate.queryForObject("""
-                select p.id, p.campus_id, p.place_id, cp.place_name, p.lng, p.lat, p.content_type, p.body,
+                select p.id, p.content_type, p.body,
                        coalesce(p.plain_body, p.body) as plain_body, p.status, p.category, p.reject_reason,
                        tool.public_id as ai_tool_id, tool.title as ai_tool_title, tool.description as ai_tool_description,
                        tool.category as ai_tool_category, tool.cover_url as ai_tool_cover_url,
@@ -747,17 +727,12 @@ public class AdminDataService {
                        coalesce(p.images::text, '[]') as images,
                        coalesce(p.review_required, false) as review_required,
                        coalesce(p.risk_flags::text, '[]') as risk_flags,
-                       coalesce(p.external_assets_snapshot::text, '[]') as external_assets_snapshot,
-                       coalesce(p.template_enabled, false) as template_enabled, p.template_title,
-                       p.template_description, coalesce(p.template_sort_order, 0) as template_sort_order,
-                       coalesce(p.template_featured, false) as template_featured, p.templated_at,
                        u.id as author_id, u.phone as author_phone, u.nickname as author_nickname, u.avatar_url,
                        p.created_at, p.updated_at,
                        (select count(*) from public.post_like pl where pl.post_id = p.id) as like_count,
                        (select count(*) from public.post_comment pc where pc.post_id = p.id) as comment_count
                 from public.alumni_post p
                 join public.app_user u on u.id = p.author_id
-                left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
                 left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 where p.id = ?
                 """, this::mapPostDetail, postId);
@@ -810,190 +785,6 @@ public class AdminDataService {
                     """, aiToolPublicationId);
         }
         auditService.record(actorPhone, "DELETE_POST", "post", postId, null, request);
-    }
-
-    @Transactional
-    public void enableHtmlTemplate(
-            long postId,
-            String title,
-            String description,
-            int sortOrder,
-            boolean featured,
-            String actorPhone,
-            HttpServletRequest request
-    ) {
-        int updated = jdbcTemplate.update("""
-                update public.alumni_post
-                set template_enabled = true,
-                    template_title = ?,
-                    template_description = ?,
-                    template_sort_order = ?,
-                    template_featured = ?,
-                    templated_at = coalesce(templated_at, CURRENT_TIMESTAMP),
-                    updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                  and content_type = 'HTML'
-                  and status = 'APPROVED'
-                """, nullIfBlank(title), nullIfBlank(description), sortOrder, featured, postId);
-        requireUpdated(updated, "只有已通过审核的 HTML 帖子可以设为模板");
-        auditService.record(actorPhone, "ENABLE_HTML_TEMPLATE", "post", postId, "featured=" + featured + ", sortOrder=" + sortOrder, request);
-    }
-
-    @Transactional
-    public void updateHtmlTemplate(
-            long postId,
-            String title,
-            String description,
-            int sortOrder,
-            boolean featured,
-            String actorPhone,
-            HttpServletRequest request
-    ) {
-        int updated = jdbcTemplate.update("""
-                update public.alumni_post
-                set template_title = ?,
-                    template_description = ?,
-                    template_sort_order = ?,
-                    template_featured = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                  and template_enabled = true
-                  and content_type = 'HTML'
-                  and status = 'APPROVED'
-                """, nullIfBlank(title), nullIfBlank(description), sortOrder, featured, postId);
-        requireUpdated(updated, "模板不存在或已下架");
-        auditService.record(actorPhone, "UPDATE_HTML_TEMPLATE", "post", postId, "featured=" + featured + ", sortOrder=" + sortOrder, request);
-    }
-
-    @Transactional
-    public void disableHtmlTemplate(long postId, String actorPhone, HttpServletRequest request) {
-        int updated = jdbcTemplate.update("""
-                update public.alumni_post
-                set template_enabled = false,
-                    template_featured = false,
-                    updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                  and template_enabled = true
-                """, postId);
-        requireUpdated(updated, "模板不存在或已下架");
-        auditService.record(actorPhone, "DISABLE_HTML_TEMPLATE", "post", postId, null, request);
-    }
-
-    public PageResult<HtmlTemplateRow> htmlTemplates(String keyword, int page, int size) {
-        SqlParts parts = new SqlParts("""
-                from public.alumni_post p
-                join public.app_user u on u.id = p.author_id
-                left join public.campus_place cp on cp.campus_id = p.campus_id and cp.place_id = p.place_id
-                where p.template_enabled = true
-                  and p.content_type = 'HTML'
-                  and p.status = 'APPROVED'
-                """);
-        if (hasText(keyword)) {
-            String like = "%" + keyword.trim() + "%";
-            parts.add("""
-                    and (
-                        p.template_title ilike ? or p.template_description ilike ?
-                        or p.plain_body ilike ? or p.body ilike ?
-                        or u.phone ilike ? or u.nickname ilike ? or cp.place_name ilike ?
-                    )
-                    """, like, like, like, like, like, like, like);
-        }
-        String select = """
-                select p.id, p.campus_id, p.place_id, cp.place_name, p.template_title,
-                       p.template_description, coalesce(p.template_sort_order, 0) as template_sort_order,
-                       coalesce(p.template_featured, false) as template_featured,
-                       p.templated_at, left(coalesce(p.plain_body, p.body), 180) as excerpt,
-                       u.id as author_id, u.phone as author_phone, u.nickname as author_nickname,
-                       p.created_at, p.updated_at
-                """;
-        return queryPage(select, parts,
-                "order by p.template_featured desc, p.template_sort_order asc, p.templated_at desc nulls last, p.created_at desc",
-                page, size, this::mapHtmlTemplateRow);
-    }
-
-    @Transactional
-    public HtmlProjectUploadResult createUploadedHtmlPost(
-            AdminHtmlProjectImportService.ImportedHtmlProject imported,
-            long authorId,
-            String campusId,
-            String placeId,
-            String category,
-            String status,
-            boolean templateEnabled,
-            String templateTitle,
-            String templateDescription,
-            int templateSortOrder,
-            boolean templateFeatured,
-            String actorPhone,
-            HttpServletRequest request
-    ) {
-        requireActiveUser(authorId);
-        PlaceLocation place = requireEnabledPlace(campusId, placeId);
-        String normalizedStatus = normalizeStatus(status, POST_STATUSES, "帖子状态不合法");
-        String normalizedCategory = normalizeStatus(category, POST_CATEGORIES, "帖子分类不合法");
-        if (templateEnabled && !"APPROVED".equals(normalizedStatus)) {
-            throw new IllegalArgumentException("只有已通过审核的 HTML 帖子可以直接设为模板");
-        }
-        String imagesJson = writeJsonStringList(imported.imageUrls());
-        boolean enabledTemplate = templateEnabled;
-        Timestamp templatedAt = enabledTemplate ? Timestamp.valueOf(LocalDateTime.now()) : null;
-        KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbcTemplate.update(connection -> {
-            var ps = connection.prepareStatement("""
-                    insert into public.alumni_post
-                    (author_id, campus_id, lng, lat, place_id, content_type, body, plain_body, status, category,
-                     reject_reason, images, template_enabled, template_title, template_description, template_sort_order,
-                     template_featured, templated_at, review_required, risk_flags, external_assets_snapshot,
-                     version, created_at, updated_at)
-                    values (?, ?, ?, ?, ?, 'HTML', ?, ?, ?, ?, null, ?::jsonb, ?, ?, ?, ?, ?, ?, false, ?::jsonb, ?::jsonb,
-                            0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                    """, new String[]{"id"});
-            ps.setLong(1, authorId);
-            ps.setString(2, place.campusId());
-            ps.setDouble(3, place.lng());
-            ps.setDouble(4, place.lat());
-            ps.setString(5, place.placeId());
-            ps.setString(6, imported.body());
-            ps.setString(7, imported.plainBody());
-            ps.setString(8, normalizedStatus);
-            ps.setString(9, normalizedCategory);
-            ps.setString(10, imagesJson);
-            ps.setBoolean(11, enabledTemplate);
-            ps.setString(12, nullIfBlank(templateTitle));
-            ps.setString(13, nullIfBlank(templateDescription));
-            ps.setInt(14, templateSortOrder);
-            ps.setBoolean(15, templateFeatured);
-            ps.setTimestamp(16, templatedAt);
-            ps.setString(17, writeJsonStringList(imported.riskFlags()));
-            ps.setString(18, writeJson(imported.externalAssets()));
-            return ps;
-        }, keyHolder);
-        Number key = keyHolder.getKey();
-        if (key == null) {
-            throw new IllegalStateException("创建 HTML 帖子失败");
-        }
-        long postId = key.longValue();
-        String detail = "files=%d, uploadedAssets=%d, mirroredExternalAssets=%d, riskFlags=%s, template=%s".formatted(
-                imported.fileCount(), imported.uploadedAssetCount(), imported.externalAssets().size(),
-                imported.riskFlags(), enabledTemplate);
-        auditService.record(actorPhone, "UPLOAD_HTML_PROJECT", "post", postId, detail, request);
-        if ("APPROVED".equals(normalizedStatus)) {
-            scheduleHtmlCoverAfterCommit(postId);
-        }
-        return new HtmlProjectUploadResult(postId, imported.fileCount(), imported.uploadedAssetCount(), imported.warnings());
-    }
-
-    private void scheduleHtmlCoverAfterCommit(long postId) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    htmlCoverCaptureService.captureApprovedPostCover(postId);
-                }
-            });
-            return;
-        }
-        htmlCoverCaptureService.captureApprovedPostCover(postId);
     }
 
     public PageResult<PostUpdateRow> postUpdates(String status, Long postId, int page, int size) {
@@ -1085,38 +876,6 @@ public class AdminDataService {
                 """, reason.trim(), submissionId);
         auditService.record(actorPhone, "REJECT_POST_UPDATE", "post_update_submission", submissionId,
                 "postId=" + update.postId() + "; reason=" + reason.trim(), request);
-    }
-
-    public long defaultHtmlUploadAuthorId() {
-        return htmlUploadAuthorId(htmlUploadAuthorPhone());
-    }
-
-    public long htmlUploadAuthorId(String phone) {
-        String resolvedPhone = resolveHtmlUploadAuthorPhone(phone);
-        List<Long> ids = jdbcTemplate.query("""
-                select id
-                from public.app_user
-                where phone = ? and deleted_at is null and disabled = false
-                order by id asc
-                limit 1
-                """, (rs, rowNum) -> rs.getLong("id"), resolvedPhone);
-        if (ids.isEmpty()) {
-            throw new IllegalArgumentException("HTML 发布用户不存在或已禁用：" + resolvedPhone);
-        }
-        return ids.get(0);
-    }
-
-    public String resolveHtmlUploadAuthorPhone(String phone) {
-        return hasText(phone) ? phone.trim() : htmlUploadAuthorPhone();
-    }
-
-    public String htmlUploadAuthorPhone() {
-        AdminProperties.HtmlProject htmlProject = properties.htmlProject();
-        String phone = htmlProject == null ? null : htmlProject.uploadAuthorPhone();
-        if (!hasText(phone)) {
-            throw new IllegalStateException("请配置 ADMIN_HTML_UPLOAD_AUTHOR_PHONE 后再上传 HTML 项目");
-        }
-        return phone.trim();
     }
 
 
@@ -1504,11 +1263,7 @@ public class AdminDataService {
     }
 
     private Long findActorUserId(String actorPhone) {
-        Long actorUserId = findUserIdByPhone(actorPhone);
-        if (actorUserId != null) {
-            return actorUserId;
-        }
-        return findUserIdByPhone(htmlUploadAuthorPhone());
+        return findUserIdByPhone(actorPhone);
     }
 
     private Long findUserIdByPhone(String phone) {
@@ -1588,96 +1343,6 @@ public class AdminDataService {
                 """, commentId);
         requireUpdated(updated, "评论不存在");
         auditService.record(actorPhone, "DELETE_COMMENT", "comment", commentId, null, request);
-    }
-
-    public PageResult<PlaceRow> places(String campusId, Boolean enabled, String keyword, int page, int size) {
-        SqlParts parts = new SqlParts("from public.campus_place cp where 1 = 1");
-        if (hasText(campusId)) {
-            parts.add("and cp.campus_id = ?", campusId.trim());
-        }
-        if (enabled != null) {
-            parts.add("and cp.enabled = ?", enabled);
-        }
-        if (hasText(keyword)) {
-            String like = "%" + keyword.trim() + "%";
-            parts.add("and (cp.place_name ilike ? or cp.place_id ilike ? or cp.kind ilike ?)", like, like, like);
-        }
-        String select = """
-                select cp.id, cp.campus_id, cp.place_id, cp.place_name, cp.kind, cp.lng, cp.lat, cp.enabled,
-                       cp.sort_order, cp.created_at, cp.updated_at,
-                       (select count(*) from public.alumni_post p where p.campus_id = cp.campus_id and p.place_id = cp.place_id) as post_count
-                """;
-        return queryPage(select, parts, "order by cp.campus_id asc, cp.sort_order asc, cp.id asc", page, size, this::mapPlaceRow);
-    }
-
-    public List<CampusOption> enabledCampuses() {
-        return jdbcTemplate.query("""
-                select distinct campus_id
-                from public.campus_place
-                where enabled = true
-                order by campus_id asc
-                """, (rs, rowNum) -> {
-            String campusId = rs.getString("campus_id");
-            return new CampusOption(campusId, campusLabel(campusId));
-        });
-    }
-
-    public List<PlaceOption> enabledPlaceOptions() {
-        return jdbcTemplate.query("""
-                select campus_id, place_id, place_name
-                from public.campus_place
-                where enabled = true
-                order by campus_id asc, sort_order asc, place_name asc, id asc
-                """, (rs, rowNum) -> new PlaceOption(
-                rs.getString("campus_id"),
-                rs.getString("place_id"),
-                rs.getString("place_name")
-        ));
-    }
-
-    @Transactional
-    public void setPlaceEnabled(long id, boolean enabled, String actorPhone, HttpServletRequest request) {
-        int updated = jdbcTemplate.update("""
-                update public.campus_place
-                set enabled = ?, updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                """, enabled, id);
-        requireUpdated(updated, "地点不存在");
-        auditService.record(actorPhone, enabled ? "ENABLE_PLACE" : "DISABLE_PLACE", "place", id, null, request);
-    }
-
-    public PageResult<KnowledgeRow> knowledge(String status, String sourceType, String keyword, int page, int size) {
-        SqlParts parts = new SqlParts("from public.knowledge_document d where 1 = 1");
-        if (hasText(status)) {
-            parts.add("and d.status = ?", status.trim().toUpperCase(Locale.ROOT));
-        }
-        if (hasText(sourceType)) {
-            parts.add("and d.source_type = ?", sourceType.trim());
-        }
-        if (hasText(keyword)) {
-            String like = "%" + keyword.trim() + "%";
-            parts.add("and (d.title ilike ? or d.department ilike ? or d.summary ilike ? or d.source_path ilike ?)", like, like, like, like);
-        }
-        String select = """
-                select d.id, d.title, d.source_type, d.source_path, d.source_url, d.department, d.publish_time,
-                       d.category, d.status, d.official, d.desensitized, left(coalesce(d.summary, d.clean_text, ''), 220) as summary,
-                       d.created_at, d.updated_at,
-                       (select count(*) from public.knowledge_chunk c where c.document_id = d.id) as chunk_count
-                """;
-        return queryPage(select, parts, "order by coalesce(d.publish_time, d.created_at) desc", page, size, this::mapKnowledgeRow);
-    }
-
-    @Transactional
-    public void setKnowledgeStatus(long id, String status, String actorPhone, HttpServletRequest request) {
-        String normalized = normalizeStatus(status, KNOWLEDGE_STATUSES, "知识库状态不合法");
-        int updated = jdbcTemplate.update("""
-                update public.knowledge_document
-                set status = ?, updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                """, normalized, id);
-        requireUpdated(updated, "知识库文档不存在");
-        jdbcTemplate.update("update public.knowledge_chunk set status = ? where document_id = ?", normalized, id);
-        auditService.record(actorPhone, "UPDATE_KNOWLEDGE_STATUS", "knowledge_document", id, "status=" + normalized, request);
     }
 
     public PageResult<AiUsageRow> aiUsages(String keyword, int page, int size) {
@@ -1762,10 +1427,6 @@ public class AdminDataService {
 
     public List<String> commentStatuses() {
         return COMMENT_STATUSES;
-    }
-
-    public List<String> knowledgeStatuses() {
-        return KNOWLEDGE_STATUSES;
     }
 
     public List<String> paymentStatuses() {
@@ -1897,9 +1558,6 @@ public class AdminDataService {
     private PostRow mapPostRow(ResultSet rs) throws SQLException {
         return new PostRow(
                 rs.getLong("id"),
-                rs.getString("campus_id"),
-                rs.getString("place_id"),
-                rs.getString("place_name"),
                 rs.getString("content_type"),
                 rs.getString("status"),
                 rs.getString("category"),
@@ -1909,7 +1567,6 @@ public class AdminDataService {
                 rs.getString("ai_tool_category"),
                 rs.getString("ai_tool_cover_url"),
                 rs.getString("ai_tool_active_version_id"),
-                rs.getBoolean("template_enabled"),
                 rs.getLong("author_id"),
                 rs.getString("author_phone"),
                 rs.getString("author_nickname"),
@@ -1945,11 +1602,6 @@ public class AdminDataService {
     private PostDetail mapPostDetail(ResultSet rs, int rowNum) throws SQLException {
         return new PostDetail(
                 rs.getLong("id"),
-                rs.getString("campus_id"),
-                rs.getString("place_id"),
-                rs.getString("place_name"),
-                rs.getObject("lng", Double.class),
-                rs.getObject("lat", Double.class),
                 rs.getString("content_type"),
                 rs.getString("body"),
                 rs.getString("plain_body"),
@@ -1965,17 +1617,10 @@ public class AdminDataService {
                 readJsonStringList(rs.getString("images")),
                 rs.getBoolean("review_required"),
                 readJsonStringList(rs.getString("risk_flags")),
-                readExternalAssets(rs.getString("external_assets_snapshot")),
                 externalScripts(rs.getString("body")),
                 externalStylesheets(rs.getString("body")),
                 externalAssets(rs.getString("body")),
                 List.of(),
-                rs.getBoolean("template_enabled"),
-                rs.getString("template_title"),
-                rs.getString("template_description"),
-                rs.getInt("template_sort_order"),
-                rs.getBoolean("template_featured"),
-                rs.getObject("templated_at", LocalDateTime.class),
                 rs.getLong("author_id"),
                 rs.getString("author_phone"),
                 rs.getString("author_nickname"),
@@ -2093,43 +1738,6 @@ public class AdminDataService {
                 rs.getString("reject_reason"),
                 rs.getObject("moderated_at", LocalDateTime.class),
                 rs.getString("post_status"),
-                rs.getObject("created_at", LocalDateTime.class),
-                rs.getObject("updated_at", LocalDateTime.class)
-        );
-    }
-
-    private PlaceRow mapPlaceRow(ResultSet rs) throws SQLException {
-        return new PlaceRow(
-                rs.getLong("id"),
-                rs.getString("campus_id"),
-                rs.getString("place_id"),
-                rs.getString("place_name"),
-                rs.getString("kind"),
-                rs.getDouble("lng"),
-                rs.getDouble("lat"),
-                rs.getBoolean("enabled"),
-                rs.getInt("sort_order"),
-                rs.getLong("post_count"),
-                rs.getObject("created_at", LocalDateTime.class),
-                rs.getObject("updated_at", LocalDateTime.class)
-        );
-    }
-
-    private KnowledgeRow mapKnowledgeRow(ResultSet rs) throws SQLException {
-        return new KnowledgeRow(
-                rs.getLong("id"),
-                rs.getString("title"),
-                rs.getString("source_type"),
-                rs.getString("source_path"),
-                rs.getString("source_url"),
-                rs.getString("department"),
-                rs.getObject("publish_time", LocalDateTime.class),
-                rs.getString("category"),
-                rs.getString("status"),
-                rs.getBoolean("official"),
-                rs.getBoolean("desensitized"),
-                rs.getString("summary"),
-                rs.getLong("chunk_count"),
                 rs.getObject("created_at", LocalDateTime.class),
                 rs.getObject("updated_at", LocalDateTime.class)
         );
@@ -2353,26 +1961,6 @@ public class AdminDataService {
         );
     }
 
-    private HtmlTemplateRow mapHtmlTemplateRow(ResultSet rs) throws SQLException {
-        return new HtmlTemplateRow(
-                rs.getLong("id"),
-                rs.getString("campus_id"),
-                rs.getString("place_id"),
-                rs.getString("place_name"),
-                rs.getString("template_title"),
-                rs.getString("template_description"),
-                rs.getInt("template_sort_order"),
-                rs.getBoolean("template_featured"),
-                rs.getObject("templated_at", LocalDateTime.class),
-                rs.getString("excerpt"),
-                rs.getLong("author_id"),
-                rs.getString("author_phone"),
-                rs.getString("author_nickname"),
-                rs.getObject("created_at", LocalDateTime.class),
-                rs.getObject("updated_at", LocalDateTime.class)
-        );
-    }
-
 
     private void requireUpdated(int updated, String message) {
         if (updated <= 0) {
@@ -2449,17 +2037,6 @@ public class AdminDataService {
         }
     }
 
-    private void requireActiveUser(long userId) {
-        Integer count = jdbcTemplate.queryForObject("""
-                select count(*)
-                from public.app_user
-                where id = ? and deleted_at is null and disabled = false
-                """, Integer.class, userId);
-        if (count == null || count == 0) {
-            throw new IllegalArgumentException("作者用户不存在或已禁用");
-        }
-    }
-
     private PlaceLocation requireEnabledPlace(String campusId, String placeId) {
         if (!hasText(campusId) || !hasText(placeId)) {
             throw new IllegalArgumentException("校区和地点不能为空");
@@ -2484,18 +2061,6 @@ public class AdminDataService {
         return places.get(0);
     }
 
-    private String campusLabel(String campusId) {
-        if (campusId == null) {
-            return "";
-        }
-        return switch (campusId) {
-            case "szu" -> "深圳大学";
-            case "yuehai" -> "粤海校区";
-            case "lihu" -> "丽湖校区";
-            default -> campusId;
-        };
-    }
-
     private List<String> readJsonStringList(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
@@ -2508,27 +2073,6 @@ public class AdminDataService {
                     : values.stream().filter(this::hasText).toList();
         } catch (Exception ex) {
             return List.of();
-        }
-    }
-
-    private List<AdminHtmlProjectImportService.ExternalAssetSnapshot> readExternalAssets(String json) {
-        if (json == null || json.isBlank()) {
-            return List.of();
-        }
-        try {
-            List<AdminHtmlProjectImportService.ExternalAssetSnapshot> values = objectMapper.readValue(json, new TypeReference<>() {
-            });
-            return values == null ? List.of() : values;
-        } catch (Exception ex) {
-            return List.of();
-        }
-    }
-
-    private String writeJsonStringList(List<String> values) {
-        try {
-            return objectMapper.writeValueAsString(values == null ? List.of() : values);
-        } catch (Exception ex) {
-            return "[]";
         }
     }
 
@@ -2665,9 +2209,7 @@ public class AdminDataService {
             long todayUsers,
             long todayPosts,
             long todayComments,
-            long todayAiUsages,
-            long knowledgeDocuments,
-            long enabledPlaces
+            long todayAiUsages
     ) {
     }
 
@@ -2800,9 +2342,6 @@ public class AdminDataService {
 
     public record PostRow(
             long id,
-            String campusId,
-            String placeId,
-            String placeName,
             String contentType,
             String status,
             String category,
@@ -2812,7 +2351,6 @@ public class AdminDataService {
             String aiToolCategory,
             String aiToolCoverUrl,
             String aiToolActiveVersionId,
-            boolean templateEnabled,
             long authorId,
             String authorPhone,
             String authorNickname,
@@ -2853,11 +2391,6 @@ public class AdminDataService {
 
     public record PostDetail(
             long id,
-            String campusId,
-            String placeId,
-            String placeName,
-            Double lng,
-            Double lat,
             String contentType,
             String body,
             String plainBody,
@@ -2873,17 +2406,10 @@ public class AdminDataService {
             List<String> images,
             boolean reviewRequired,
             List<String> riskFlags,
-            List<AdminHtmlProjectImportService.ExternalAssetSnapshot> mirroredAssets,
             List<String> externalScripts,
             List<String> externalStylesheets,
             List<String> externalAssets,
             List<ModerationRecordRow> moderationRecords,
-            boolean templateEnabled,
-            String templateTitle,
-            String templateDescription,
-            int templateSortOrder,
-            boolean templateFeatured,
-            LocalDateTime templatedAt,
             long authorId,
             String authorPhone,
             String authorNickname,
@@ -2895,11 +2421,10 @@ public class AdminDataService {
     ) {
         public PostDetail withModerationRecords(List<ModerationRecordRow> records) {
             return new PostDetail(
-                    id, campusId, placeId, placeName, lng, lat, contentType, body, plainBody, status, category,
+                    id, contentType, body, plainBody, status, category,
                     rejectReason, aiToolId, aiToolTitle, aiToolDescription, aiToolCategory, aiToolCoverUrl, aiToolActiveVersionId,
-                    images, reviewRequired, riskFlags, mirroredAssets,
-                    externalScripts, externalStylesheets, externalAssets, records, templateEnabled, templateTitle, templateDescription,
-                    templateSortOrder, templateFeatured, templatedAt, authorId, authorPhone, authorNickname, avatarUrl,
+                    images, reviewRequired, riskFlags,
+                    externalScripts, externalStylesheets, externalAssets, records, authorId, authorPhone, authorNickname, avatarUrl,
                     likeCount, commentCount, createdAt, updatedAt
             );
         }
@@ -3001,47 +2526,6 @@ public class AdminDataService {
             String reason,
             String rawResponse,
             LocalDateTime createdAt
-    ) {
-    }
-
-    public record PlaceRow(
-            long id,
-            String campusId,
-            String placeId,
-            String placeName,
-            String kind,
-            double lng,
-            double lat,
-            boolean enabled,
-            int sortOrder,
-            long postCount,
-            LocalDateTime createdAt,
-            LocalDateTime updatedAt
-    ) {
-    }
-
-    public record CampusOption(String campusId, String label) {
-    }
-
-    public record PlaceOption(String campusId, String placeId, String placeName) {
-    }
-
-    public record KnowledgeRow(
-            long id,
-            String title,
-            String sourceType,
-            String sourcePath,
-            String sourceUrl,
-            String department,
-            LocalDateTime publishTime,
-            String category,
-            String status,
-            boolean official,
-            boolean desensitized,
-            String summary,
-            long chunkCount,
-            LocalDateTime createdAt,
-            LocalDateTime updatedAt
     ) {
     }
 
@@ -3150,33 +2634,6 @@ public class AdminDataService {
             Long sourceId,
             String description,
             LocalDateTime createdAt
-    ) {
-    }
-
-    public record HtmlTemplateRow(
-            long id,
-            String campusId,
-            String placeId,
-            String placeName,
-            String templateTitle,
-            String templateDescription,
-            int templateSortOrder,
-            boolean templateFeatured,
-            LocalDateTime templatedAt,
-            String excerpt,
-            long authorId,
-            String authorPhone,
-            String authorNickname,
-            LocalDateTime createdAt,
-            LocalDateTime updatedAt
-    ) {
-    }
-
-    public record HtmlProjectUploadResult(
-            long postId,
-            int fileCount,
-            int uploadedAssetCount,
-            List<String> warnings
     ) {
     }
 

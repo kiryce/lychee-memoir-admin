@@ -1,11 +1,8 @@
 package cn.lycheememoir.admin.controller;
 
 import cn.lycheememoir.admin.service.AdminDataService;
-import cn.lycheememoir.admin.service.AdminHtmlProjectImportService;
 import cn.lycheememoir.admin.service.AdminOssStorageService;
-import cn.lycheememoir.admin.service.KnowledgeImportAdminService;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.List;
 import java.security.Principal;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -20,17 +17,11 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 public class AdminPageController {
 
     private final AdminDataService dataService;
-    private final AdminHtmlProjectImportService htmlProjectImportService;
-    private final KnowledgeImportAdminService knowledgeImportAdminService;
     private final AdminOssStorageService storageService;
 
     public AdminPageController(AdminDataService dataService,
-                               AdminHtmlProjectImportService htmlProjectImportService,
-                               KnowledgeImportAdminService knowledgeImportAdminService,
                                AdminOssStorageService storageService) {
         this.dataService = dataService;
-        this.htmlProjectImportService = htmlProjectImportService;
-        this.knowledgeImportAdminService = knowledgeImportAdminService;
         this.storageService = storageService;
     }
 
@@ -49,21 +40,17 @@ public class AdminPageController {
     @GetMapping("/posts")
     public String posts(
             @RequestParam(required = false) String status,
-            @RequestParam(required = false, name = "campus_id") String campusId,
             @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) Boolean template,
             @RequestParam(required = false, name = "content_type") String contentType,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             Model model
     ) {
         model.addAttribute("pageTitle", "帖子审核");
-        model.addAttribute("posts", dataService.posts(status, campusId, keyword, template, contentType, page, size));
-        model.addAttribute("template", template);
+        model.addAttribute("posts", dataService.posts(status, keyword, contentType, page, size));
         model.addAttribute("statuses", dataService.postStatuses());
         model.addAttribute("contentTypes", dataService.postContentTypes());
         model.addAttribute("status", status);
-        model.addAttribute("campusId", campusId);
         model.addAttribute("keyword", keyword);
         model.addAttribute("contentType", contentType);
         return "posts";
@@ -103,28 +90,6 @@ public class AdminPageController {
     @PostMapping("/posts/{postId}/delete")
     public String deletePost(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra, () -> dataService.deletePost(postId, adminPhone(principal), request), "帖子已删除", "/posts");
-    }
-
-    @PostMapping("/posts/{postId}/template")
-    public String enableTemplate(
-            @PathVariable long postId,
-            @RequestParam(required = false) String title,
-            @RequestParam(required = false) String description,
-            @RequestParam(defaultValue = "0", name = "sort_order") int sortOrder,
-            @RequestParam(defaultValue = "false") boolean featured,
-            Principal principal,
-            HttpServletRequest request,
-            RedirectAttributes ra
-    ) {
-        return action(ra,
-                () -> dataService.enableHtmlTemplate(postId, title, description, sortOrder, featured, adminPhone(principal), request),
-                "HTML 模板已启用",
-                "/posts/" + postId);
-    }
-
-    @PostMapping("/posts/{postId}/template/disable")
-    public String disablePostTemplate(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra, () -> dataService.disableHtmlTemplate(postId, adminPhone(principal), request), "HTML 模板已取消", "/posts/" + postId);
     }
 
     @GetMapping("/post-updates")
@@ -309,85 +274,6 @@ public class AdminPageController {
     @PostMapping("/comments/{commentId}/delete")
     public String deleteComment(@PathVariable long commentId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra, () -> dataService.deleteComment(commentId, adminPhone(principal), request), "评论已删除", "/comments");
-    }
-
-    @GetMapping("/places")
-    public String places(
-            @RequestParam(required = false, name = "campus_id") String campusId,
-            @RequestParam(required = false) Boolean enabled,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "30") int size,
-            Model model
-    ) {
-        model.addAttribute("pageTitle", "地图地点");
-        model.addAttribute("places", dataService.places(campusId, enabled, keyword, page, size));
-        model.addAttribute("campusId", campusId);
-        model.addAttribute("enabled", enabled);
-        model.addAttribute("keyword", keyword);
-        return "places";
-    }
-
-    @PostMapping("/places/{placeId}/enable")
-    public String enablePlace(@PathVariable long placeId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra, () -> dataService.setPlaceEnabled(placeId, true, adminPhone(principal), request), "地点已启用", "/places");
-    }
-
-    @PostMapping("/places/{placeId}/disable")
-    public String disablePlace(@PathVariable long placeId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra, () -> dataService.setPlaceEnabled(placeId, false, adminPhone(principal), request), "地点已停用", "/places");
-    }
-
-    @GetMapping("/knowledge/documents")
-    public String knowledge(
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false, name = "source_type") String sourceType,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size,
-            Model model
-    ) {
-        model.addAttribute("pageTitle", "知识库文档");
-        model.addAttribute("documents", dataService.knowledge(status, sourceType, keyword, page, size));
-        model.addAttribute("statuses", dataService.knowledgeStatuses());
-        model.addAttribute("status", status);
-        model.addAttribute("sourceType", sourceType);
-        model.addAttribute("keyword", keyword);
-        return "knowledge";
-    }
-
-    @PostMapping("/knowledge/documents/{documentId}/status")
-    public String updateKnowledgeStatus(
-            @PathVariable long documentId,
-            @RequestParam String status,
-            Principal principal,
-            HttpServletRequest request,
-            RedirectAttributes ra
-    ) {
-        return action(ra, () -> dataService.setKnowledgeStatus(documentId, status, adminPhone(principal), request), "文档状态已更新", "/knowledge/documents");
-    }
-
-    @GetMapping("/knowledge/import")
-    public String knowledgeImport(Model model) {
-        model.addAttribute("pageTitle", "公文通导入");
-        model.addAttribute("importStatus", knowledgeImportAdminService.status());
-        return "knowledge-import";
-    }
-
-    @PostMapping("/knowledge/import/start")
-    public String startKnowledgeImport(Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra,
-                () -> knowledgeImportAdminService.start(adminPhone(principal), request),
-                "公文通导入任务已启动",
-                "/knowledge/import");
-    }
-
-    @PostMapping("/knowledge/import/stop")
-    public String stopKnowledgeImport(Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra,
-                () -> knowledgeImportAdminService.stop(adminPhone(principal), request),
-                "公文通导入任务已停止",
-                "/knowledge/import");
     }
 
     @GetMapping("/activities")
@@ -1014,108 +900,6 @@ public class AdminPageController {
         model.addAttribute("type", type);
         model.addAttribute("keyword", keyword);
         return "lychee-ledger";
-    }
-
-    @GetMapping("/html-templates")
-    public String htmlTemplates(
-            @RequestParam(required = false) String keyword,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size,
-            Model model
-    ) {
-        model.addAttribute("pageTitle", "HTML 模板");
-        model.addAttribute("templates", dataService.htmlTemplates(keyword, page, size));
-        model.addAttribute("keyword", keyword);
-        return "html-templates";
-    }
-
-    @GetMapping("/html-projects/upload")
-    public String uploadHtmlProject(Model model) {
-        model.addAttribute("pageTitle", "上传 HTML 项目");
-        model.addAttribute("statuses", dataService.postStatuses());
-        model.addAttribute("categories", dataService.postCategories());
-        model.addAttribute("uploadAuthorPhone", dataService.htmlUploadAuthorPhone());
-        model.addAttribute("campuses", dataService.enabledCampuses());
-        model.addAttribute("placeOptions", dataService.enabledPlaceOptions());
-        return "html-project-upload";
-    }
-
-    @PostMapping("/html-projects/upload")
-    public String uploadHtmlProject(
-            @RequestParam(name = "files", required = false) List<MultipartFile> files,
-            @RequestParam(name = "zip", required = false) MultipartFile zip,
-            @RequestParam(name = "file_paths", required = false) List<String> filePaths,
-            @RequestParam(name = "campus_id") String campusId,
-            @RequestParam(required = false, name = "place_id") String placeId,
-            @RequestParam(defaultValue = "OTHER") String category,
-            @RequestParam(defaultValue = "APPROVED") String status,
-            @RequestParam(defaultValue = "false", name = "template_enabled") boolean templateEnabled,
-            @RequestParam(required = false, name = "template_title") String templateTitle,
-            @RequestParam(required = false, name = "template_description") String templateDescription,
-            @RequestParam(defaultValue = "0", name = "template_sort_order") int templateSortOrder,
-            @RequestParam(defaultValue = "false", name = "template_featured") boolean templateFeatured,
-            @RequestParam(required = false, name = "author_phone") String authorPhone,
-            Principal principal,
-            HttpServletRequest request,
-            RedirectAttributes ra
-    ) {
-        try {
-            if (placeId == null || placeId.isBlank()) {
-                throw new IllegalArgumentException("请选择地点");
-            }
-            String resolvedAuthorPhone = dataService.resolveHtmlUploadAuthorPhone(authorPhone);
-            long authorId = dataService.htmlUploadAuthorId(resolvedAuthorPhone);
-            AdminHtmlProjectImportService.ImportedHtmlProject imported = htmlProjectImportService.importProject(authorId, files, zip, filePaths);
-            AdminDataService.HtmlProjectUploadResult result = dataService.createUploadedHtmlPost(
-                    imported,
-                    authorId,
-                    campusId,
-                    placeId,
-                    category,
-                    status,
-                    templateEnabled,
-                    templateTitle,
-                    templateDescription,
-                    templateSortOrder,
-                    templateFeatured,
-                    adminPhone(principal),
-                    request
-            );
-            String message = "HTML 项目已导入，帖子 ID：" + result.postId()
-                    + "，作者：" + resolvedAuthorPhone
-                    + "，文件：" + result.fileCount()
-                    + "，上传资源：" + result.uploadedAssetCount();
-            if (!result.warnings().isEmpty()) {
-                message += "，警告：" + String.join("；", result.warnings());
-            }
-            ra.addFlashAttribute("message", message);
-            return "redirect:/posts/" + result.postId();
-        } catch (RuntimeException ex) {
-            ra.addFlashAttribute("error", ex.getMessage());
-            return "redirect:/html-projects/upload";
-        }
-    }
-
-    @PostMapping("/html-templates/{postId}/update")
-    public String updateHtmlTemplate(
-            @PathVariable long postId,
-            @RequestParam(required = false) String title,
-            @RequestParam(required = false) String description,
-            @RequestParam(defaultValue = "0", name = "sort_order") int sortOrder,
-            @RequestParam(defaultValue = "false") boolean featured,
-            Principal principal,
-            HttpServletRequest request,
-            RedirectAttributes ra
-    ) {
-        return action(ra,
-                () -> dataService.updateHtmlTemplate(postId, title, description, sortOrder, featured, adminPhone(principal), request),
-                "模板已更新",
-                "/html-templates");
-    }
-
-    @PostMapping("/html-templates/{postId}/disable")
-    public String disableHtmlTemplate(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra, () -> dataService.disableHtmlTemplate(postId, adminPhone(principal), request), "模板已下架", "/html-templates");
     }
 
     @GetMapping("/ai-usages")
