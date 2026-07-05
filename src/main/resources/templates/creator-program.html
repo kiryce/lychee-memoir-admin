@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('创作者收益')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('创作者收益')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+
+    <section class="stats">
+      <div class="stat">创作者人数<strong th:text="${summary.creatorCount}">0</strong></div>
+      <div class="stat">用户消耗灵感<strong th:text="${summary.grossLycheeAmount}">0</strong></div>
+      <div class="stat">平台收入<strong th:text="${'¥' + summary.grossRevenueYuan()}">¥0.00</strong></div>
+      <div class="stat">平台成本<strong th:text="${'¥' + summary.platformCostYuan()}">¥0.00</strong></div>
+      <div class="stat">利润<strong th:text="${'¥' + summary.profitYuan()}">¥0.00</strong></div>
+      <div class="stat">创作者总收益<strong th:text="${'¥' + summary.creatorAmountYuan()}">¥0.00</strong></div>
+      <div class="stat">可打款<strong th:text="${'¥' + summary.payableYuan()}">¥0.00</strong></div>
+      <div class="stat">已打款<strong th:text="${'¥' + summary.paidYuan()}">¥0.00</strong></div>
+    </section>
+
+    <section class="card">
+      <h2>分成配置</h2>
+      <form th:action="@{/creator-program/config}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <div class="form-row">
+          <div class="field">
+            <label>创作者分成 BPS</label>
+            <input name="creator_share_bps" type="number" min="0" max="10000" required th:value="${config.creatorShareBps}">
+            <div class="muted">当前 <span th:text="${config.creatorSharePercent()}">20.00</span>%</div>
+          </div>
+          <div class="field">
+            <label>成本灵感单位</label>
+            <input name="cost_unit_lychee" type="number" min="1" required th:value="${config.costUnitLychee}">
+          </div>
+          <div class="field">
+            <label>单位成本（分）</label>
+            <input name="cost_cents_per_unit" type="number" min="0" required th:value="${config.costCentsPerUnit}">
+            <div class="muted"><span th:text="${config.costUnitLychee}">270</span> 灵感 = ¥<span th:text="${config.costYuan()}">1.00</span> 成本</div>
+          </div>
+        </div>
+        <button type="submit">保存配置</button>
+        <span class="muted">上次更新：<span th:text="${config.updatedAt == null ? '-' : #temporals.format(config.updatedAt, 'yyyy-MM-dd HH:mm')}"></span></span>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>待打款创作者</h2>
+      <table>
+        <thead><tr><th>创作者</th><th>支付宝</th><th>流水数</th><th>可打款</th><th>登记打款</th></tr></thead>
+        <tbody>
+        <tr th:each="item : ${payables}">
+          <td>
+            <a th:href="@{/users/{id}(id=${item.creatorUserId})}" th:text="${item.creatorNickname ?: item.creatorPhone}"></a>
+            <div class="muted">ID <span th:text="${item.creatorUserId}"></span></div>
+          </td>
+          <td>
+            <span th:text="${item.alipayAccountMasked()}"></span>
+            <div class="muted" th:text="${item.alipayRealName ?: '-'}"></div>
+          </td>
+          <td th:text="${item.ledgerCount}">0</td>
+          <td><strong th:text="${'¥' + item.payableYuan()}">¥0.00</strong></td>
+          <td>
+            <form class="compact-form" th:if="${item.hasPayoutAccount()}" th:action="@{/creator-program/payouts}" method="post">
+              <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+              <input type="hidden" name="creator_user_id" th:value="${item.creatorUserId}">
+              <input type="hidden" name="amount_cents" th:value="${item.payableCents}">
+              <input name="external_trade_no" placeholder="支付宝流水号">
+              <input name="note" placeholder="备注">
+              <button type="submit">登记全额打款</button>
+            </form>
+            <span class="muted" th:unless="${item.hasPayoutAccount()}">需创作者先配置支付宝</span>
+          </td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(payables)}"><td colspan="5" class="muted">暂无待打款收益</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <form class="filters" th:action="@{/creator-program}" method="get">
+      <input name="creator_user_id" placeholder="创作者用户 ID" th:value="${creatorUserId}">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="item : ${statuses}" th:value="${item}" th:text="${item}" th:selected="${item == status}"></option>
+      </select>
+      <input name="keyword" placeholder="用户、作品、流水 ID" th:value="${keyword}">
+      <button type="submit">筛选收益流水</button>
+    </form>
+
+    <section class="card">
+      <h2>收益流水</h2>
+      <table>
+        <thead><tr><th>ID</th><th>创作者</th><th>使用用户</th><th>作品</th><th>消耗</th><th>收入/成本/利润</th><th>分成</th><th>状态</th><th>时间</th></tr></thead>
+        <tbody>
+        <tr th:each="earning : ${earnings.items}">
+          <td th:text="${earning.id}"></td>
+          <td><a th:href="@{/users/{id}(id=${earning.creatorUserId})}" th:text="${earning.creatorNickname ?: earning.creatorPhone}"></a></td>
+          <td><a th:href="@{/users/{id}(id=${earning.consumerUserId})}" th:text="${earning.consumerNickname ?: earning.consumerPhone}"></a></td>
+          <td>
+            <span th:text="${earning.toolTitleSnapshot ?: '-'}"></span>
+            <div class="muted" th:text="${earning.toolPublicId}"></div>
+          </td>
+          <td th:text="${earning.grossLycheeAmount}"></td>
+          <td>
+            <span th:text="${'¥' + earning.grossRevenueYuan()}"></span> /
+            <span th:text="${'¥' + earning.platformCostYuan()}"></span> /
+            <span th:text="${'¥' + earning.profitYuan()}"></span>
+          </td>
+          <td>
+            <strong th:text="${'¥' + earning.creatorAmountYuan()}">¥0.00</strong>
+            <div class="muted"><span th:text="${earning.creatorSharePercent()}"></span>%</div>
+          </td>
+          <td>
+            <span class="badge" th:text="${earning.status}"></span>
+            <div class="muted" th:if="${earning.payoutId != null}">Payout <span th:text="${earning.payoutId}"></span></div>
+          </td>
+          <td th:text="${#temporals.format(earning.earnedAt, 'yyyy-MM-dd HH:mm')}"></td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(earnings.items)}"><td colspan="9" class="muted">暂无收益流水</td></tr>
+        </tbody>
+      </table>
+      <div th:replace="~{fragments :: pager(${earnings}, '/creator-program')}"></div>
+    </section>
+
+    <section class="card">
+      <h2>打款记录</h2>
+      <table>
+        <thead><tr><th>ID</th><th>创作者</th><th>金额</th><th>支付宝快照</th><th>状态</th><th>操作人</th><th>备注</th><th>时间</th></tr></thead>
+        <tbody>
+        <tr th:each="payout : ${payouts.items}">
+          <td th:text="${payout.id}"></td>
+          <td><a th:href="@{/users/{id}(id=${payout.creatorUserId})}" th:text="${payout.creatorNickname ?: payout.creatorPhone}"></a></td>
+          <td th:text="${'¥' + payout.amountYuan()}"></td>
+          <td>
+            <span th:text="${payout.alipayAccountSnapshot ?: '-'}"></span>
+            <div class="muted" th:text="${payout.alipayRealNameSnapshot ?: '-'}"></div>
+          </td>
+          <td><span class="badge" th:text="${payout.status}"></span></td>
+          <td th:text="${payout.operator ?: '-'}"></td>
+          <td>
+            <span th:text="${payout.note ?: '-'}"></span>
+            <div class="muted" th:if="${payout.externalTradeNo != null and !#strings.isEmpty(payout.externalTradeNo)}" th:text="${payout.externalTradeNo}"></div>
+          </td>
+          <td th:text="${#temporals.format(payout.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(payouts.items)}"><td colspan="8" class="muted">暂无打款记录</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+</body>
+</html>

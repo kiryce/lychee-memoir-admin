@@ -27,7 +27,10 @@
           <span th:text="${user.nickname ?: '-'}"></span>
           <div class="muted" th:text="${user.phone}"></div>
         </td>
-        <td><span th:class="'badge ' + (${user.disabled} ? 'deleted' : 'approved')" th:text="${user.disabled ? '已封禁' : '正常'}"></span></td>
+        <td>
+          <span th:class="'badge ' + (${user.disabled} ? 'deleted' : 'approved')" th:text="${user.disabled ? '已封禁' : '正常'}"></span>
+          <div th:if="${user.aiTreasureEngineer}" class="muted">AI 宝藏工程师</div>
+        </td>
         <td>
           <strong th:text="${user.lycheeCount}">0</strong>
           <div class="muted">

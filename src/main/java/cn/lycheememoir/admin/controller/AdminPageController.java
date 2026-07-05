@@ -204,6 +204,20 @@ public class AdminPageController {
                 "/users/" + userId);
     }
 
+    @PostMapping("/users/{userId}/creator-status")
+    public String updateCreatorStatus(
+            @PathVariable long userId,
+            @RequestParam(defaultValue = "false", name = "enabled") boolean enabled,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateCreatorStatus(userId, enabled, adminPhone(principal), request),
+                enabled ? "已设为 AI 宝藏工程师" : "已取消 AI 宝藏工程师",
+                "/users/" + userId);
+    }
+
     @GetMapping("/feedback")
     public String feedback(
             @RequestParam(required = false) String status,
@@ -860,6 +874,62 @@ public class AdminPageController {
         model.addAttribute("from", from);
         model.addAttribute("to", to);
         return "billing-ledger";
+    }
+
+    @GetMapping("/creator-program")
+    public String creatorProgram(
+            @RequestParam(required = false, name = "creator_user_id") Long creatorUserId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "0", name = "payout_page") int payoutPage,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "创作者收益");
+        model.addAttribute("config", dataService.creatorProgramConfig());
+        model.addAttribute("summary", dataService.creatorRevenueSummary());
+        model.addAttribute("earnings", dataService.creatorEarnings(creatorUserId, status, keyword, page, size));
+        model.addAttribute("payables", dataService.creatorPayableRows());
+        model.addAttribute("payouts", dataService.creatorPayouts(creatorUserId, payoutPage, size));
+        model.addAttribute("statuses", dataService.creatorEarningStatuses());
+        model.addAttribute("creatorUserId", creatorUserId);
+        model.addAttribute("status", status);
+        model.addAttribute("keyword", keyword);
+        return "creator-program";
+    }
+
+    @PostMapping("/creator-program/config")
+    public String updateCreatorProgramConfig(
+            @RequestParam(name = "creator_share_bps") Integer creatorShareBps,
+            @RequestParam(name = "cost_unit_lychee") Integer costUnitLychee,
+            @RequestParam(name = "cost_cents_per_unit") Integer costCentsPerUnit,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateCreatorProgramConfig(
+                        creatorShareBps, costUnitLychee, costCentsPerUnit, adminPhone(principal), request),
+                "创作者分成配置已保存",
+                "/creator-program");
+    }
+
+    @PostMapping("/creator-program/payouts")
+    public String createCreatorPayout(
+            @RequestParam(name = "creator_user_id") long creatorUserId,
+            @RequestParam(required = false, name = "amount_cents") Long amountCents,
+            @RequestParam(required = false, name = "external_trade_no") String externalTradeNo,
+            @RequestParam(required = false) String note,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.createCreatorPayout(
+                        creatorUserId, amountCents, externalTradeNo, note, adminPhone(principal), request),
+                "创作者打款已登记",
+                "/creator-program");
     }
 
     @GetMapping("/billing/orders")

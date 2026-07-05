@@ -50,7 +50,78 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_log_actor_created ON public.admin_audit_log(actor_phone, created_at DESC)");
         ensureHtmlTemplateColumns();
         ensurePostUpdateSubmissionSchema();
+        ensureCreatorRevenueSchema();
         log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensureCreatorRevenueSchema() {
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS ai_treasure_engineer boolean NOT NULL DEFAULT false");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS creator_enabled_at timestamp");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS alipay_account varchar(128)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS alipay_real_name varchar(64)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS alipay_updated_at timestamp");
+
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_program_config (
+                    id bigint NOT NULL DEFAULT 1,
+                    creator_share_bps integer NOT NULL DEFAULT 2000,
+                    cost_unit_lychee integer NOT NULL DEFAULT 270,
+                    cost_cents_per_unit integer NOT NULL DEFAULT 100,
+                    updated_by varchar(64),
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_creator_program_config PRIMARY KEY (id),
+                    CONSTRAINT ck_creator_program_config_singleton CHECK (id = 1)
+                )
+                """);
+        jdbcTemplate.execute("""
+                INSERT INTO public.creator_program_config(id, creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
+                VALUES (1, 2000, 270, 100, CURRENT_TIMESTAMP)
+                ON CONFLICT (id) DO NOTHING
+                """);
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_earning_ledger_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_earning_ledger (
+                    id bigint NOT NULL DEFAULT nextval('public.creator_earning_ledger_id_seq'::regclass),
+                    creator_user_id bigint NOT NULL,
+                    consumer_user_id bigint NOT NULL,
+                    tool_public_id varchar(64) NOT NULL,
+                    tool_title_snapshot varchar(160),
+                    ai_usage_ledger_id bigint NOT NULL,
+                    gross_lychee_amount integer NOT NULL,
+                    gross_revenue_cents integer NOT NULL,
+                    platform_cost_cents integer NOT NULL,
+                    profit_cents integer NOT NULL,
+                    creator_share_bps integer NOT NULL,
+                    creator_amount_cents integer NOT NULL,
+                    status varchar(20) NOT NULL DEFAULT 'EARNED',
+                    payout_id bigint,
+                    earned_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_creator_earning_ledger PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_earning_usage ON public.creator_earning_ledger(ai_usage_ledger_id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_creator_status ON public.creator_earning_ledger(creator_user_id, status, earned_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_tool ON public.creator_earning_ledger(tool_public_id, earned_at DESC)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_payout_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_payout (
+                    id bigint NOT NULL DEFAULT nextval('public.creator_payout_id_seq'::regclass),
+                    creator_user_id bigint NOT NULL,
+                    amount_cents integer NOT NULL,
+                    alipay_account_snapshot varchar(128),
+                    alipay_real_name_snapshot varchar(64),
+                    status varchar(20) NOT NULL DEFAULT 'PAID',
+                    paid_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    operator varchar(64),
+                    external_trade_no varchar(128),
+                    note varchar(500),
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_creator_payout PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_payout_creator_created ON public.creator_payout(creator_user_id, created_at DESC)");
     }
 
     private void ensurePostUpdateSubmissionSchema() {

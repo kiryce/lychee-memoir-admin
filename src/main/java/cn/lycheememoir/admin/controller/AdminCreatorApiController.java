@@ -1,0 +1,130 @@
+package cn.lycheememoir.admin.controller;
+
+import cn.lycheememoir.admin.service.AdminDataService;
+import cn.lycheememoir.admin.service.PageResult;
+import jakarta.servlet.http.HttpServletRequest;
+import java.security.Principal;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/admin")
+public class AdminCreatorApiController {
+
+    private final AdminDataService dataService;
+
+    public AdminCreatorApiController(AdminDataService dataService) {
+        this.dataService = dataService;
+    }
+
+    @PatchMapping("/users/{userId}/creator-status")
+    public AdminDataService.UserDetail updateCreatorStatus(
+            @PathVariable long userId,
+            @RequestBody CreatorStatusRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        boolean enabled = body.enabledValue();
+        dataService.updateCreatorStatus(userId, enabled, adminPhone(principal), request);
+        return dataService.userDetail(userId);
+    }
+
+    @GetMapping("/users/{userId}/creator-profile")
+    public AdminDataService.UserDetail creatorProfile(@PathVariable long userId) {
+        return dataService.userDetail(userId);
+    }
+
+    @GetMapping("/creator-program/config")
+    public AdminDataService.CreatorProgramConfig creatorProgramConfig() {
+        return dataService.creatorProgramConfig();
+    }
+
+    @PatchMapping("/creator-program/config")
+    public AdminDataService.CreatorProgramConfig updateCreatorProgramConfig(
+            @RequestBody CreatorProgramConfigRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        dataService.updateCreatorProgramConfig(
+                body.creatorShareBps(),
+                body.costUnitLychee(),
+                body.costCentsPerUnit(),
+                adminPhone(principal),
+                request);
+        return dataService.creatorProgramConfig();
+    }
+
+    @GetMapping("/creator-earnings")
+    public PageResult<AdminDataService.CreatorEarningRow> creatorEarnings(
+            @RequestParam(required = false, name = "creatorUserId") Long creatorUserId,
+            @RequestParam(required = false, name = "creator_user_id") Long creatorUserIdSnake,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return dataService.creatorEarnings(firstNonNull(creatorUserId, creatorUserIdSnake), status, keyword, page, size);
+    }
+
+    @PostMapping("/creator-payouts")
+    public Map<String, Long> createCreatorPayout(
+            @RequestBody CreatorPayoutRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        long payoutId = dataService.createCreatorPayout(
+                body.creatorUserId(),
+                body.amountCents(),
+                body.externalTradeNo(),
+                body.note(),
+                adminPhone(principal),
+                request);
+        return Map.of("id", payoutId);
+    }
+
+    @GetMapping("/creator-payouts")
+    public PageResult<AdminDataService.CreatorPayoutRow> creatorPayouts(
+            @RequestParam(required = false, name = "creatorUserId") Long creatorUserId,
+            @RequestParam(required = false, name = "creator_user_id") Long creatorUserIdSnake,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return dataService.creatorPayouts(firstNonNull(creatorUserId, creatorUserIdSnake), page, size);
+    }
+
+    private String adminPhone(Principal principal) {
+        return principal == null ? null : principal.getName();
+    }
+
+    private Long firstNonNull(Long first, Long fallback) {
+        return first != null ? first : fallback;
+    }
+
+    public record CreatorStatusRequest(Boolean enabled, Boolean aiTreasureEngineer) {
+        boolean enabledValue() {
+            return enabled != null ? enabled : Boolean.TRUE.equals(aiTreasureEngineer);
+        }
+    }
+
+    public record CreatorProgramConfigRequest(
+            Integer creatorShareBps,
+            Integer costUnitLychee,
+            Integer costCentsPerUnit
+    ) {
+    }
+
+    public record CreatorPayoutRequest(
+            long creatorUserId,
+            Long amountCents,
+            String externalTradeNo,
+            String note
+    ) {
+    }
+}

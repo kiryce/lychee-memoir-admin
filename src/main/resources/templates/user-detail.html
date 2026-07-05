@@ -18,6 +18,17 @@
           <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
           <button type="submit">解封用户</button>
         </form>
+        <form th:if="${!user.aiTreasureEngineer}" th:action="@{/users/{id}/creator-status(id=${user.id})}" method="post">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <input type="hidden" name="enabled" value="true">
+          <button type="submit">设为 AI 宝藏工程师</button>
+        </form>
+        <form th:if="${user.aiTreasureEngineer}" th:action="@{/users/{id}/creator-status(id=${user.id})}" method="post">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <input type="hidden" name="enabled" value="false">
+          <button class="secondary" type="submit">取消创作者身份</button>
+        </form>
+        <a class="button secondary" th:href="@{/creator-program(creator_user_id=${user.id})}">查看创作者收益</a>
       </div>
     </section>
     <section class="stats">
@@ -29,6 +40,9 @@
       <div class="stat">永久荔枝<strong th:text="${user.permanentLycheeCount}">0</strong></div>
       <div class="stat">今日荔枝<strong th:text="${user.dailyLycheeCount}">0</strong></div>
       <div class="stat">AI 已扣荔枝<strong th:text="${user.aiLycheeSpent}">0</strong></div>
+      <div class="stat">创作者收益<strong th:text="${'¥' + user.creatorTotalYuan()}">¥0.00</strong></div>
+      <div class="stat">可打款收益<strong th:text="${'¥' + user.creatorPayableYuan()}">¥0.00</strong></div>
+      <div class="stat">已打款收益<strong th:text="${'¥' + user.creatorPaidYuan()}">¥0.00</strong></div>
     </section>
     <section class="card">
       <h2>账户信息</h2>
@@ -36,6 +50,11 @@
       <p>手机号：<span th:text="${user.phone}"></span></p>
       <p>昵称：<span th:text="${user.nickname ?: '-'}"></span></p>
       <p>状态：<span th:text="${user.disabled ? '已封禁' : '正常'}"></span></p>
+      <p>创作者身份：<span th:text="${user.aiTreasureEngineer ? 'AI 宝藏工程师' : '未开启'}"></span></p>
+      <p>创作者开启时间：<span th:text="${user.creatorEnabledAt == null ? '-' : #temporals.format(user.creatorEnabledAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
+      <p>支付宝账号：<span th:text="${user.alipayAccountMasked()}"></span></p>
+      <p>支付宝实名：<span th:text="${user.alipayRealName ?: '-'}"></span></p>
+      <p>支付宝更新时间：<span th:text="${user.alipayUpdatedAt == null ? '-' : #temporals.format(user.alipayUpdatedAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
       <p>Token 版本：<span th:text="${user.tokenVersion}"></span></p>
       <p>今日荔枝日期：<span th:text="${user.dailyLycheeDate == null ? '-' : #temporals.format(user.dailyLycheeDate, 'yyyy-MM-dd')}"></span></p>
       <p>最近登录：<span th:text="${user.lastLoginAt == null ? '-' : #temporals.format(user.lastLoginAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>

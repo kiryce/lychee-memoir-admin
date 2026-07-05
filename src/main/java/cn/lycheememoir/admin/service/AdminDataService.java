@@ -44,6 +44,7 @@ public class AdminDataService {
     private static final List<String> PAYMENT_PRODUCT_TYPES = List.of("MEMBERSHIP", "LYCHEE_TOPUP");
     private static final List<String> MEMBERSHIP_STATUSES = List.of("ACTIVE", "EXPIRED");
     private static final List<String> MEMBERSHIP_PLANS = List.of("FREE", "STARTER", "PRO", "ADVANCED", "FLAGSHIP");
+    private static final List<String> CREATOR_EARNING_STATUSES = List.of("EARNED", "PAID", "VOIDED");
     private static final List<String> ACTIVITY_IMAGE_FIELDS = List.of("poster_url", "group_qr_url", "qa_group_qr_url", "claim_qr_url");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
@@ -977,6 +978,8 @@ public class AdminDataService {
                        case when u.daily_lychee_date = CURRENT_DATE then u.daily_lychee_date else null end as daily_lychee_date,
                        coalesce(u.permanent_lychee_count, u.lychee_count)
                            + case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as lychee_count,
+                       coalesce(u.ai_treasure_engineer, false) as ai_treasure_engineer,
+                       u.creator_enabled_at, u.alipay_account, u.alipay_real_name, u.alipay_updated_at,
                        u.disabled, u.deleted_at,
                        u.token_version, u.last_login_at, u.created_at, u.updated_at,
                        (select count(*) from public.alumni_post p where p.author_id = u.id) as post_count,
@@ -995,16 +998,41 @@ public class AdminDataService {
                        case when u.daily_lychee_date = CURRENT_DATE then u.daily_lychee_date else null end as daily_lychee_date,
                        coalesce(u.permanent_lychee_count, u.lychee_count)
                            + case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as lychee_count,
+                       coalesce(u.ai_treasure_engineer, false) as ai_treasure_engineer,
+                       u.creator_enabled_at, u.alipay_account, u.alipay_real_name, u.alipay_updated_at,
                        u.disabled, u.deleted_at,
                        u.token_version, u.last_login_at, u.created_at, u.updated_at,
                        (select count(*) from public.alumni_post p where p.author_id = u.id) as post_count,
                        (select count(*) from public.post_comment c where c.user_id = u.id) as comment_count,
                        (select count(*) from public.post_like l where l.user_id = u.id) as like_count,
                        (select count(*) from public.user_feedback f where f.user_id = u.id) as feedback_count,
-                       (select coalesce(sum(amount), 0) from public.ai_usage_ledger a where a.user_id = u.id and a.status = 'CHARGED') as ai_lychee_spent
+                       (select coalesce(sum(amount), 0) from public.ai_usage_ledger a where a.user_id = u.id and a.status = 'CHARGED') as ai_lychee_spent,
+                       (select coalesce(sum(e.gross_lychee_amount), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id) as creator_gross_lychee,
+                       (select coalesce(sum(e.creator_amount_cents), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id) as creator_total_cents,
+                       (select coalesce(sum(e.creator_amount_cents), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id and e.status = 'EARNED') as creator_payable_cents,
+                       (select coalesce(sum(e.creator_amount_cents), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id and e.status = 'PAID') as creator_paid_cents
                 from public.app_user u
                 where u.id = ?
                 """, this::mapUserDetail, userId);
+    }
+
+    @Transactional
+    public void updateCreatorStatus(long userId, boolean enabled, String actorPhone, HttpServletRequest request) {
+        UserDetail target = userDetail(userId);
+        int updated = jdbcTemplate.update("""
+                update public.app_user
+                set ai_treasure_engineer = ?,
+                    creator_enabled_at = case
+                        when ? = true and creator_enabled_at is null then CURRENT_TIMESTAMP
+                        when ? = false then null
+                        else creator_enabled_at
+                    end,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and deleted_at is null
+                """, enabled, enabled, enabled, userId);
+        requireUpdated(updated, "用户不存在");
+        auditService.record(actorPhone, enabled ? "ENABLE_CREATOR" : "DISABLE_CREATOR", "user", userId,
+                "phone=%s; enabled=%s".formatted(target.phone(), enabled), request);
     }
 
     @Transactional
@@ -1130,6 +1158,229 @@ public class AdminDataService {
                 order by l.created_at desc, l.id desc
                 limit 20
                 """, (rs, rowNum) -> mapLycheeLedgerRow(rs), userId);
+    }
+
+    public CreatorProgramConfig creatorProgramConfig() {
+        ensureCreatorProgramConfig();
+        return jdbcTemplate.queryForObject("""
+                select id, creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_by, updated_at
+                from public.creator_program_config
+                where id = 1
+                """, (rs, rowNum) -> new CreatorProgramConfig(
+                rs.getLong("id"),
+                rs.getInt("creator_share_bps"),
+                rs.getInt("cost_unit_lychee"),
+                rs.getInt("cost_cents_per_unit"),
+                rs.getString("updated_by"),
+                rs.getObject("updated_at", LocalDateTime.class)
+        ));
+    }
+
+    @Transactional
+    public void updateCreatorProgramConfig(
+            Integer creatorShareBps,
+            Integer costUnitLychee,
+            Integer costCentsPerUnit,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        int share = creatorShareBps == null ? 2000 : creatorShareBps;
+        int unit = costUnitLychee == null ? 270 : costUnitLychee;
+        int cost = costCentsPerUnit == null ? 100 : costCentsPerUnit;
+        if (share < 0 || share > 10000) {
+            throw new IllegalArgumentException("创作者分成比例必须在 0% 到 100% 之间");
+        }
+        if (unit <= 0) {
+            throw new IllegalArgumentException("成本灵感单位必须大于 0");
+        }
+        if (cost < 0) {
+            throw new IllegalArgumentException("成本金额不能为负数");
+        }
+        ensureCreatorProgramConfig();
+        jdbcTemplate.update("""
+                update public.creator_program_config
+                set creator_share_bps = ?,
+                    cost_unit_lychee = ?,
+                    cost_cents_per_unit = ?,
+                    updated_by = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = 1
+                """, share, unit, cost, actorPhone);
+        auditService.record(actorPhone, "UPDATE_CREATOR_PROGRAM_CONFIG", "creator_program_config", 1L,
+                "creatorShareBps=%d; costUnitLychee=%d; costCentsPerUnit=%d".formatted(share, unit, cost), request);
+    }
+
+    public CreatorRevenueSummary creatorRevenueSummary() {
+        return jdbcTemplate.queryForObject("""
+                select
+                    (select count(*) from public.app_user where coalesce(ai_treasure_engineer, false) = true and deleted_at is null) as creator_count,
+                    coalesce(sum(gross_lychee_amount), 0) as gross_lychee_amount,
+                    coalesce(sum(gross_revenue_cents), 0) as gross_revenue_cents,
+                    coalesce(sum(platform_cost_cents), 0) as platform_cost_cents,
+                    coalesce(sum(profit_cents), 0) as profit_cents,
+                    coalesce(sum(creator_amount_cents), 0) as creator_amount_cents,
+                    coalesce(sum(case when status = 'EARNED' then creator_amount_cents else 0 end), 0) as payable_cents,
+                    coalesce(sum(case when status = 'PAID' then creator_amount_cents else 0 end), 0) as paid_cents
+                from public.creator_earning_ledger
+                """, (rs, rowNum) -> new CreatorRevenueSummary(
+                rs.getLong("creator_count"),
+                rs.getLong("gross_lychee_amount"),
+                rs.getLong("gross_revenue_cents"),
+                rs.getLong("platform_cost_cents"),
+                rs.getLong("profit_cents"),
+                rs.getLong("creator_amount_cents"),
+                rs.getLong("payable_cents"),
+                rs.getLong("paid_cents")
+        ));
+    }
+
+    public PageResult<CreatorEarningRow> creatorEarnings(Long creatorUserId, String status, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_earning_ledger e
+                join public.app_user cu on cu.id = e.creator_user_id
+                join public.app_user uu on uu.id = e.consumer_user_id
+                where 1 = 1
+                """);
+        if (creatorUserId != null) {
+            parts.add("and e.creator_user_id = ?", creatorUserId);
+        }
+        if (hasText(status)) {
+            parts.add("and e.status = ?", normalizeStatus(status, CREATOR_EARNING_STATUSES, "收益状态无效"));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        cu.phone ilike ? or cu.nickname ilike ? or uu.phone ilike ? or uu.nickname ilike ?
+                        or e.tool_public_id ilike ? or e.tool_title_snapshot ilike ? or cast(e.id as text) = ?
+                    )
+                    """, like, like, like, like, like, like, keyword.trim());
+        }
+        String select = """
+                select e.id, e.creator_user_id, cu.phone as creator_phone, cu.nickname as creator_nickname,
+                       e.consumer_user_id, uu.phone as consumer_phone, uu.nickname as consumer_nickname,
+                       e.tool_public_id, e.tool_title_snapshot, e.ai_usage_ledger_id,
+                       e.gross_lychee_amount, e.gross_revenue_cents, e.platform_cost_cents,
+                       e.profit_cents, e.creator_share_bps, e.creator_amount_cents,
+                       e.status, e.payout_id, e.earned_at
+                """;
+        return queryPage(select, parts, "order by e.earned_at desc, e.id desc", page, size, this::mapCreatorEarningRow);
+    }
+
+    public List<CreatorPayableRow> creatorPayableRows() {
+        return jdbcTemplate.query("""
+                select e.creator_user_id, u.phone as creator_phone, u.nickname as creator_nickname,
+                       u.alipay_account, u.alipay_real_name,
+                       count(*) as ledger_count,
+                       coalesce(sum(e.creator_amount_cents), 0) as payable_cents
+                from public.creator_earning_ledger e
+                join public.app_user u on u.id = e.creator_user_id
+                where e.status = 'EARNED'
+                group by e.creator_user_id, u.phone, u.nickname, u.alipay_account, u.alipay_real_name
+                having coalesce(sum(e.creator_amount_cents), 0) > 0
+                order by payable_cents desc, e.creator_user_id asc
+                limit 50
+                """, (rs, rowNum) -> new CreatorPayableRow(
+                rs.getLong("creator_user_id"),
+                rs.getString("creator_phone"),
+                rs.getString("creator_nickname"),
+                rs.getString("alipay_account"),
+                rs.getString("alipay_real_name"),
+                rs.getLong("ledger_count"),
+                rs.getLong("payable_cents")
+        ));
+    }
+
+    public PageResult<CreatorPayoutRow> creatorPayouts(Long creatorUserId, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_payout p
+                join public.app_user u on u.id = p.creator_user_id
+                where 1 = 1
+                """);
+        if (creatorUserId != null) {
+            parts.add("and p.creator_user_id = ?", creatorUserId);
+        }
+        String select = """
+                select p.id, p.creator_user_id, u.phone as creator_phone, u.nickname as creator_nickname,
+                       p.amount_cents, p.alipay_account_snapshot, p.alipay_real_name_snapshot,
+                       p.status, p.paid_at, p.operator, p.external_trade_no, p.note, p.created_at
+                """;
+        return queryPage(select, parts, "order by p.created_at desc, p.id desc", page, size, this::mapCreatorPayoutRow);
+    }
+
+    @Transactional
+    public long createCreatorPayout(
+            long creatorUserId,
+            Long amountCents,
+            String externalTradeNo,
+            String note,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        CreatorPayoutSeed seed = jdbcTemplate.query("""
+                select u.id, u.phone, u.nickname, u.alipay_account, u.alipay_real_name
+                from public.app_user u
+                where u.id = ? and coalesce(u.ai_treasure_engineer, false) = true and u.deleted_at is null
+                for update
+                """, rs -> {
+            if (!rs.next()) {
+                throw new IllegalArgumentException("创作者不存在或未开启");
+            }
+            return new CreatorPayoutSeed(
+                    rs.getLong("id"),
+                    rs.getString("phone"),
+                    rs.getString("nickname"),
+                    rs.getString("alipay_account"),
+                    rs.getString("alipay_real_name")
+            );
+        }, creatorUserId);
+        List<CreatorPayoutLedgerSeed> ledgers = jdbcTemplate.query("""
+                select id, creator_amount_cents
+                from public.creator_earning_ledger
+                where creator_user_id = ? and status = 'EARNED'
+                order by earned_at asc, id asc
+                for update
+                """, (rs, rowNum) -> new CreatorPayoutLedgerSeed(
+                rs.getLong("id"),
+                rs.getLong("creator_amount_cents")
+        ), creatorUserId);
+        long payableCents = ledgers.stream().mapToLong(CreatorPayoutLedgerSeed::amountCents).sum();
+        if (!hasText(seed.alipayAccount()) || !hasText(seed.alipayRealName())) {
+            throw new IllegalArgumentException("创作者尚未配置支付宝账号和实名");
+        }
+        if (payableCents <= 0) {
+            throw new IllegalArgumentException("当前没有可打款收益");
+        }
+        if (amountCents != null && amountCents.longValue() != payableCents) {
+            throw new IllegalArgumentException("当前版本请按可打款金额全额登记打款");
+        }
+        Long payoutId = jdbcTemplate.queryForObject("""
+                insert into public.creator_payout(
+                    creator_user_id, amount_cents, alipay_account_snapshot, alipay_real_name_snapshot,
+                    status, paid_at, operator, external_trade_no, note, created_at
+                )
+                values (?, ?, ?, ?, 'PAID', CURRENT_TIMESTAMP, ?, ?, ?, CURRENT_TIMESTAMP)
+                returning id
+                """, Long.class,
+                creatorUserId,
+                payableCents,
+                seed.alipayAccount(),
+                seed.alipayRealName(),
+                actorPhone,
+                nullIfBlank(externalTradeNo),
+                limit(nullIfBlank(note), 500));
+        for (CreatorPayoutLedgerSeed ledger : ledgers) {
+            jdbcTemplate.update("""
+                    update public.creator_earning_ledger
+                    set status = 'PAID', payout_id = ?
+                    where id = ? and status = 'EARNED'
+                    """, payoutId, ledger.id());
+        }
+        auditService.record(actorPhone, "CREATE_CREATOR_PAYOUT", "creator_payout", payoutId,
+                "creatorUserId=%d; amountCents=%d; alipay=%s; note=%s".formatted(
+                        creatorUserId, payableCents, maskAlipay(seed.alipayAccount()), limit(note, 120)),
+                request);
+        return payoutId == null ? 0 : payoutId;
     }
 
     public BillingSummary billingSummary(String from, String to) {
@@ -1524,6 +1775,10 @@ public class AdminDataService {
         return MEMBERSHIP_PLANS;
     }
 
+    public List<String> creatorEarningStatuses() {
+        return CREATOR_EARNING_STATUSES;
+    }
+
     public List<String> moderationTargetTypes() {
         return MODERATION_TARGET_TYPES;
     }
@@ -1774,6 +2029,11 @@ public class AdminDataService {
                 rs.getInt("permanent_lychee_count"),
                 rs.getInt("daily_lychee_count"),
                 rs.getObject("daily_lychee_date", LocalDate.class),
+                rs.getBoolean("ai_treasure_engineer"),
+                rs.getObject("creator_enabled_at", LocalDateTime.class),
+                rs.getString("alipay_account"),
+                rs.getString("alipay_real_name"),
+                rs.getObject("alipay_updated_at", LocalDateTime.class),
                 rs.getBoolean("disabled"),
                 rs.getObject("deleted_at", LocalDateTime.class),
                 rs.getInt("token_version"),
@@ -1789,7 +2049,14 @@ public class AdminDataService {
 
     private UserDetail mapUserDetail(ResultSet rs, int rowNum) throws SQLException {
         UserRow row = mapUserRow(rs);
-        return new UserDetail(row, rs.getLong("ai_lychee_spent"));
+        return new UserDetail(
+                row,
+                rs.getLong("ai_lychee_spent"),
+                rs.getLong("creator_gross_lychee"),
+                rs.getLong("creator_total_cents"),
+                rs.getLong("creator_payable_cents"),
+                rs.getLong("creator_paid_cents")
+        );
     }
 
     private FeedbackRow mapFeedbackRow(ResultSet rs) throws SQLException {
@@ -1908,6 +2175,48 @@ public class AdminDataService {
                 rs.getString("source_type"),
                 rs.getObject("source_id", Long.class),
                 rs.getString("description"),
+                rs.getObject("created_at", LocalDateTime.class)
+        );
+    }
+
+    private CreatorEarningRow mapCreatorEarningRow(ResultSet rs) throws SQLException {
+        return new CreatorEarningRow(
+                rs.getLong("id"),
+                rs.getLong("creator_user_id"),
+                rs.getString("creator_phone"),
+                rs.getString("creator_nickname"),
+                rs.getLong("consumer_user_id"),
+                rs.getString("consumer_phone"),
+                rs.getString("consumer_nickname"),
+                rs.getString("tool_public_id"),
+                rs.getString("tool_title_snapshot"),
+                rs.getLong("ai_usage_ledger_id"),
+                rs.getInt("gross_lychee_amount"),
+                rs.getInt("gross_revenue_cents"),
+                rs.getInt("platform_cost_cents"),
+                rs.getInt("profit_cents"),
+                rs.getInt("creator_share_bps"),
+                rs.getInt("creator_amount_cents"),
+                rs.getString("status"),
+                rs.getObject("payout_id", Long.class),
+                rs.getObject("earned_at", LocalDateTime.class)
+        );
+    }
+
+    private CreatorPayoutRow mapCreatorPayoutRow(ResultSet rs) throws SQLException {
+        return new CreatorPayoutRow(
+                rs.getLong("id"),
+                rs.getLong("creator_user_id"),
+                rs.getString("creator_phone"),
+                rs.getString("creator_nickname"),
+                rs.getInt("amount_cents"),
+                rs.getString("alipay_account_snapshot"),
+                rs.getString("alipay_real_name_snapshot"),
+                rs.getString("status"),
+                rs.getObject("paid_at", LocalDateTime.class),
+                rs.getString("operator"),
+                rs.getString("external_trade_no"),
+                rs.getString("note"),
                 rs.getObject("created_at", LocalDateTime.class)
         );
     }
@@ -2259,6 +2568,29 @@ public class AdminDataService {
         return value.substring(0, max);
     }
 
+    private void ensureCreatorProgramConfig() {
+        jdbcTemplate.update("""
+                insert into public.creator_program_config(id, creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
+                values (1, 2000, 270, 100, CURRENT_TIMESTAMP)
+                on conflict (id) do nothing
+                """);
+    }
+
+    private String maskAlipay(String account) {
+        if (!hasText(account)) {
+            return "-";
+        }
+        String value = account.trim();
+        int at = value.indexOf('@');
+        if (at > 1) {
+            return value.charAt(0) + "***" + value.substring(at);
+        }
+        if (value.length() <= 4) {
+            return "****";
+        }
+        return value.substring(0, 2) + "****" + value.substring(value.length() - 2);
+    }
+
     private boolean hasText(String value) {
         return value != null && !value.trim().isEmpty();
     }
@@ -2534,6 +2866,11 @@ public class AdminDataService {
             int permanentLycheeCount,
             int dailyLycheeCount,
             LocalDate dailyLycheeDate,
+            boolean aiTreasureEngineer,
+            LocalDateTime creatorEnabledAt,
+            String alipayAccount,
+            String alipayRealName,
+            LocalDateTime alipayUpdatedAt,
             boolean disabled,
             LocalDateTime deletedAt,
             int tokenVersion,
@@ -2545,9 +2882,29 @@ public class AdminDataService {
             LocalDateTime createdAt,
             LocalDateTime updatedAt
     ) {
+        public String alipayAccountMasked() {
+            if (alipayAccount == null || alipayAccount.isBlank()) {
+                return "-";
+            }
+            int at = alipayAccount.indexOf('@');
+            if (at > 1) {
+                return alipayAccount.charAt(0) + "***" + alipayAccount.substring(at);
+            }
+            if (alipayAccount.length() <= 4) {
+                return "****";
+            }
+            return alipayAccount.substring(0, 2) + "****" + alipayAccount.substring(alipayAccount.length() - 2);
+        }
     }
 
-    public record UserDetail(UserRow user, long aiLycheeSpent) {
+    public record UserDetail(
+            UserRow user,
+            long aiLycheeSpent,
+            long creatorGrossLychee,
+            long creatorTotalCents,
+            long creatorPayableCents,
+            long creatorPaidCents
+    ) {
         public long id() { return user.id(); }
         public String phone() { return user.phone(); }
         public String nickname() { return user.nickname(); }
@@ -2556,6 +2913,12 @@ public class AdminDataService {
         public int permanentLycheeCount() { return user.permanentLycheeCount(); }
         public int dailyLycheeCount() { return user.dailyLycheeCount(); }
         public LocalDate dailyLycheeDate() { return user.dailyLycheeDate(); }
+        public boolean aiTreasureEngineer() { return user.aiTreasureEngineer(); }
+        public LocalDateTime creatorEnabledAt() { return user.creatorEnabledAt(); }
+        public String alipayAccount() { return user.alipayAccount(); }
+        public String alipayAccountMasked() { return user.alipayAccountMasked(); }
+        public String alipayRealName() { return user.alipayRealName(); }
+        public LocalDateTime alipayUpdatedAt() { return user.alipayUpdatedAt(); }
         public boolean disabled() { return user.disabled(); }
         public LocalDateTime deletedAt() { return user.deletedAt(); }
         public int tokenVersion() { return user.tokenVersion(); }
@@ -2566,6 +2929,9 @@ public class AdminDataService {
         public long feedbackCount() { return user.feedbackCount(); }
         public LocalDateTime createdAt() { return user.createdAt(); }
         public LocalDateTime updatedAt() { return user.updatedAt(); }
+        public String creatorTotalYuan() { return formatCents(creatorTotalCents); }
+        public String creatorPayableYuan() { return formatCents(creatorPayableCents); }
+        public String creatorPaidYuan() { return formatCents(creatorPaidCents); }
     }
 
     private record FeedbackNotificationSeed(long userId, String status) {
@@ -2666,6 +3032,115 @@ public class AdminDataService {
     public record MembershipPlanStat(String planId, long userCount) {
     }
 
+    public record CreatorProgramConfig(
+            long id,
+            int creatorShareBps,
+            int costUnitLychee,
+            int costCentsPerUnit,
+            String updatedBy,
+            LocalDateTime updatedAt
+    ) {
+        public String creatorSharePercent() {
+            return "%.2f".formatted(creatorShareBps / 100.0);
+        }
+
+        public String costYuan() {
+            return formatCents(costCentsPerUnit);
+        }
+    }
+
+    public record CreatorRevenueSummary(
+            long creatorCount,
+            long grossLycheeAmount,
+            long grossRevenueCents,
+            long platformCostCents,
+            long profitCents,
+            long creatorAmountCents,
+            long payableCents,
+            long paidCents
+    ) {
+        public String grossRevenueYuan() { return formatCents(grossRevenueCents); }
+        public String platformCostYuan() { return formatCents(platformCostCents); }
+        public String profitYuan() { return formatCents(profitCents); }
+        public String creatorAmountYuan() { return formatCents(creatorAmountCents); }
+        public String payableYuan() { return formatCents(payableCents); }
+        public String paidYuan() { return formatCents(paidCents); }
+    }
+
+    public record CreatorEarningRow(
+            long id,
+            long creatorUserId,
+            String creatorPhone,
+            String creatorNickname,
+            long consumerUserId,
+            String consumerPhone,
+            String consumerNickname,
+            String toolPublicId,
+            String toolTitleSnapshot,
+            long aiUsageLedgerId,
+            int grossLycheeAmount,
+            int grossRevenueCents,
+            int platformCostCents,
+            int profitCents,
+            int creatorShareBps,
+            int creatorAmountCents,
+            String status,
+            Long payoutId,
+            LocalDateTime earnedAt
+    ) {
+        public String grossRevenueYuan() { return formatCents(grossRevenueCents); }
+        public String platformCostYuan() { return formatCents(platformCostCents); }
+        public String profitYuan() { return formatCents(profitCents); }
+        public String creatorAmountYuan() { return formatCents(creatorAmountCents); }
+        public String creatorSharePercent() { return "%.2f".formatted(creatorShareBps / 100.0); }
+    }
+
+    public record CreatorPayableRow(
+            long creatorUserId,
+            String creatorPhone,
+            String creatorNickname,
+            String alipayAccount,
+            String alipayRealName,
+            long ledgerCount,
+            long payableCents
+    ) {
+        public String payableYuan() { return formatCents(payableCents); }
+        public boolean hasPayoutAccount() {
+            return alipayAccount != null && !alipayAccount.isBlank() && alipayRealName != null && !alipayRealName.isBlank();
+        }
+        public String alipayAccountMasked() {
+            if (alipayAccount == null || alipayAccount.isBlank()) {
+                return "-";
+            }
+            int at = alipayAccount.indexOf('@');
+            if (at > 1) {
+                return alipayAccount.charAt(0) + "***" + alipayAccount.substring(at);
+            }
+            if (alipayAccount.length() <= 4) {
+                return "****";
+            }
+            return alipayAccount.substring(0, 2) + "****" + alipayAccount.substring(alipayAccount.length() - 2);
+        }
+    }
+
+    public record CreatorPayoutRow(
+            long id,
+            long creatorUserId,
+            String creatorPhone,
+            String creatorNickname,
+            int amountCents,
+            String alipayAccountSnapshot,
+            String alipayRealNameSnapshot,
+            String status,
+            LocalDateTime paidAt,
+            String operator,
+            String externalTradeNo,
+            String note,
+            LocalDateTime createdAt
+    ) {
+        public String amountYuan() { return formatCents(amountCents); }
+    }
+
     public record PaymentOrderRow(
             long id,
             String publicId,
@@ -2752,6 +3227,21 @@ public class AdminDataService {
             int dailyLycheeCount,
             LocalDate dailyLycheeDate,
             int lycheeCount
+    ) {
+    }
+
+    private record CreatorPayoutSeed(
+            long creatorUserId,
+            String creatorPhone,
+            String creatorNickname,
+            String alipayAccount,
+            String alipayRealName
+    ) {
+    }
+
+    private record CreatorPayoutLedgerSeed(
+            long id,
+            long amountCents
     ) {
     }
 
