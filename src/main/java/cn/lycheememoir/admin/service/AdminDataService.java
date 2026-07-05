@@ -1008,9 +1008,19 @@ public class AdminDataService {
                        (select count(*) from public.user_feedback f where f.user_id = u.id) as feedback_count,
                        (select coalesce(sum(amount), 0) from public.ai_usage_ledger a where a.user_id = u.id and a.status = 'CHARGED') as ai_lychee_spent,
                        (select coalesce(sum(e.gross_lychee_amount), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id) as creator_gross_lychee,
-                       (select coalesce(sum(e.creator_amount_cents), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id) as creator_total_cents,
-                       (select coalesce(sum(e.creator_amount_cents), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id and e.status = 'EARNED') as creator_payable_cents,
-                       (select coalesce(sum(e.creator_amount_cents), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id and e.status = 'PAID') as creator_paid_cents
+                       (select coalesce(sum(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)), 0) / 100
+                        from public.creator_earning_ledger e
+                        where e.creator_user_id = u.id and e.status <> 'VOIDED') as creator_total_cents,
+                       (select coalesce(sum(greatest(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)
+                            - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100
+                        from public.creator_earning_ledger e
+                        where e.creator_user_id = u.id and e.status = 'EARNED') as creator_payable_cents,
+                       (select coalesce(sum(case
+                            when e.creator_amount_centi_cents is null and e.status = 'PAID' then e.creator_amount_cents::bigint * 100
+                            else coalesce(e.paid_creator_amount_centi_cents, 0)
+                        end), 0) / 100
+                        from public.creator_earning_ledger e
+                        where e.creator_user_id = u.id and e.status <> 'VOIDED') as creator_paid_cents
                 from public.app_user u
                 where u.id = ?
                 """, this::mapUserDetail, userId);
@@ -1215,13 +1225,20 @@ public class AdminDataService {
                 select
                     (select count(*) from public.app_user where coalesce(ai_treasure_engineer, false) = true and deleted_at is null) as creator_count,
                     coalesce(sum(gross_lychee_amount), 0) as gross_lychee_amount,
-                    coalesce(sum(gross_revenue_cents), 0) as gross_revenue_cents,
-                    coalesce(sum(platform_cost_cents), 0) as platform_cost_cents,
-                    coalesce(sum(profit_cents), 0) as profit_cents,
-                    coalesce(sum(creator_amount_cents), 0) as creator_amount_cents,
-                    coalesce(sum(case when status = 'EARNED' then creator_amount_cents else 0 end), 0) as payable_cents,
-                    coalesce(sum(case when status = 'PAID' then creator_amount_cents else 0 end), 0) as paid_cents
+                    coalesce(sum(coalesce(gross_revenue_centi_cents, gross_revenue_cents::bigint * 100)), 0) / 100 as gross_revenue_cents,
+                    coalesce(sum(coalesce(platform_cost_centi_cents, platform_cost_cents::bigint * 100)), 0) / 100 as platform_cost_cents,
+                    coalesce(sum(coalesce(profit_centi_cents, profit_cents::bigint * 100)), 0) / 100 as profit_cents,
+                    coalesce(sum(coalesce(creator_amount_centi_cents, creator_amount_cents::bigint * 100)), 0) / 100 as creator_amount_cents,
+                    coalesce(sum(case when status = 'EARNED'
+                        then greatest(coalesce(creator_amount_centi_cents, creator_amount_cents::bigint * 100)
+                            - coalesce(paid_creator_amount_centi_cents, 0), 0)
+                        else 0 end), 0) / 100 as payable_cents,
+                    coalesce(sum(case
+                        when creator_amount_centi_cents is null and status = 'PAID' then creator_amount_cents::bigint * 100
+                        else coalesce(paid_creator_amount_centi_cents, 0)
+                    end), 0) / 100 as paid_cents
                 from public.creator_earning_ledger
+                where status <> 'VOIDED'
                 """, (rs, rowNum) -> new CreatorRevenueSummary(
                 rs.getLong("creator_count"),
                 rs.getLong("gross_lychee_amount"),
@@ -1272,12 +1289,14 @@ public class AdminDataService {
                 select e.creator_user_id, u.phone as creator_phone, u.nickname as creator_nickname,
                        u.alipay_account, u.alipay_real_name,
                        count(*) as ledger_count,
-                       coalesce(sum(e.creator_amount_cents), 0) as payable_cents
+                       coalesce(sum(greatest(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)
+                           - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100 as payable_cents
                 from public.creator_earning_ledger e
                 join public.app_user u on u.id = e.creator_user_id
                 where e.status = 'EARNED'
                 group by e.creator_user_id, u.phone, u.nickname, u.alipay_account, u.alipay_real_name
-                having coalesce(sum(e.creator_amount_cents), 0) > 0
+                having coalesce(sum(greatest(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)
+                    - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100 > 0
                 order by payable_cents desc, e.creator_user_id asc
                 limit 50
                 """, (rs, rowNum) -> new CreatorPayableRow(
@@ -1335,16 +1354,20 @@ public class AdminDataService {
             );
         }, creatorUserId);
         List<CreatorPayoutLedgerSeed> ledgers = jdbcTemplate.query("""
-                select id, creator_amount_cents
+                select id,
+                       coalesce(creator_amount_centi_cents, creator_amount_cents::bigint * 100) as total_centi_cents,
+                       coalesce(paid_creator_amount_centi_cents, 0) as paid_centi_cents
                 from public.creator_earning_ledger
                 where creator_user_id = ? and status = 'EARNED'
                 order by earned_at asc, id asc
                 for update
                 """, (rs, rowNum) -> new CreatorPayoutLedgerSeed(
                 rs.getLong("id"),
-                rs.getLong("creator_amount_cents")
+                rs.getLong("total_centi_cents"),
+                rs.getLong("paid_centi_cents")
         ), creatorUserId);
-        long payableCents = ledgers.stream().mapToLong(CreatorPayoutLedgerSeed::amountCents).sum();
+        long payableCentiCents = ledgers.stream().mapToLong(CreatorPayoutLedgerSeed::unpaidCentiCents).sum();
+        long payableCents = payableCentiCents / 100;
         if (!hasText(seed.alipayAccount()) || !hasText(seed.alipayRealName())) {
             throw new IllegalArgumentException("创作者尚未配置支付宝账号和实名");
         }
@@ -1369,12 +1392,23 @@ public class AdminDataService {
                 actorPhone,
                 nullIfBlank(externalTradeNo),
                 limit(nullIfBlank(note), 500));
+        long remainingPayoutCentiCents = payableCents * 100;
         for (CreatorPayoutLedgerSeed ledger : ledgers) {
+            if (remainingPayoutCentiCents <= 0) {
+                break;
+            }
+            long allocated = Math.min(remainingPayoutCentiCents, ledger.unpaidCentiCents());
+            if (allocated <= 0) {
+                continue;
+            }
+            long paidCentiCents = ledger.paidCentiCents() + allocated;
+            String status = paidCentiCents >= ledger.totalCentiCents() ? "PAID" : "EARNED";
             jdbcTemplate.update("""
                     update public.creator_earning_ledger
-                    set status = 'PAID', payout_id = ?
+                    set status = ?, payout_id = ?, paid_creator_amount_centi_cents = ?
                     where id = ? and status = 'EARNED'
-                    """, payoutId, ledger.id());
+                    """, status, payoutId, paidCentiCents, ledger.id());
+            remainingPayoutCentiCents -= allocated;
         }
         auditService.record(actorPhone, "CREATE_CREATOR_PAYOUT", "creator_payout", payoutId,
                 "creatorUserId=%d; amountCents=%d; alipay=%s; note=%s".formatted(
@@ -3241,8 +3275,12 @@ public class AdminDataService {
 
     private record CreatorPayoutLedgerSeed(
             long id,
-            long amountCents
+            long totalCentiCents,
+            long paidCentiCents
     ) {
+        long unpaidCentiCents() {
+            return Math.max(0L, totalCentiCents - paidCentiCents);
+        }
     }
 
     private static String formatCents(long cents) {

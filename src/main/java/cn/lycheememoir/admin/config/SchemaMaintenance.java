@@ -90,16 +90,26 @@ public class SchemaMaintenance implements ApplicationRunner {
                     ai_usage_ledger_id bigint NOT NULL,
                     gross_lychee_amount integer NOT NULL,
                     gross_revenue_cents integer NOT NULL,
+                    gross_revenue_centi_cents bigint,
                     platform_cost_cents integer NOT NULL,
+                    platform_cost_centi_cents bigint,
                     profit_cents integer NOT NULL,
+                    profit_centi_cents bigint,
                     creator_share_bps integer NOT NULL,
                     creator_amount_cents integer NOT NULL,
+                    creator_amount_centi_cents bigint,
+                    paid_creator_amount_centi_cents bigint NOT NULL DEFAULT 0,
                     status varchar(20) NOT NULL DEFAULT 'EARNED',
                     payout_id bigint,
                     earned_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     CONSTRAINT pk_creator_earning_ledger PRIMARY KEY (id)
                 )
                 """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS gross_revenue_centi_cents bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS platform_cost_centi_cents bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS profit_centi_cents bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS creator_amount_centi_cents bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS paid_creator_amount_centi_cents bigint NOT NULL DEFAULT 0");
         jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_earning_usage ON public.creator_earning_ledger(ai_usage_ledger_id)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_creator_status ON public.creator_earning_ledger(creator_user_id, status, earned_at DESC)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_tool ON public.creator_earning_ledger(tool_public_id, earned_at DESC)");
