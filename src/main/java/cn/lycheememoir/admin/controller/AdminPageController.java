@@ -876,6 +876,25 @@ public class AdminPageController {
         return "billing-ledger";
     }
 
+    @GetMapping("/analytics")
+    public String analytics(
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
+            @RequestParam(required = false, name = "event_name") String eventName,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "商业闭环分析");
+        model.addAttribute("analytics", dataService.behaviorAnalytics(from, to, eventName, keyword, page, size));
+        model.addAttribute("from", from);
+        model.addAttribute("to", to);
+        model.addAttribute("eventName", eventName);
+        model.addAttribute("keyword", keyword);
+        return "analytics";
+    }
+
     @GetMapping("/creator-program")
     public String creatorProgram(
             @RequestParam(required = false, name = "creator_user_id") Long creatorUserId,

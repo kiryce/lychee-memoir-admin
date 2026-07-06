@@ -1728,6 +1728,227 @@ public class AdminDataService {
         return queryPage(select, parts, "order by a.created_at desc", page, size, this::mapAiUsageRow);
     }
 
+    public BehaviorAnalytics behaviorAnalytics(String from, String to, String eventName, String keyword, int page, int size) {
+        LocalDateTime fromDate = parseDateStart(from);
+        LocalDateTime toDate = parseDateEnd(to);
+        if (fromDate == null && toDate == null) {
+            fromDate = LocalDate.now().minusDays(13).atStartOfDay();
+            toDate = LocalDate.now().plusDays(1).atStartOfDay();
+        }
+        LocalDateTime effectiveFrom = fromDate;
+        LocalDateTime effectiveTo = toDate;
+        return new BehaviorAnalytics(
+                behaviorSummary(effectiveFrom, effectiveTo),
+                conversionFunnel(effectiveFrom, effectiveTo),
+                retentionSummary(effectiveFrom, effectiveTo),
+                behaviorTrend(effectiveFrom, effectiveTo),
+                topBehaviorObjects(effectiveFrom, effectiveTo),
+                behaviorEvents(eventName, keyword, effectiveFrom, effectiveTo, page, size)
+        );
+    }
+
+    private BehaviorSummary behaviorSummary(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        return jdbcTemplate.queryForObject("""
+                select count(*) as total_events,
+                       count(distinct coalesce(user_id::text, anonymous_id, session_id)) as active_visitors,
+                       count(distinct user_id) filter (where user_id is not null) as active_users,
+                       count(distinct user_id) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as ai_users,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as ai_runs,
+                       coalesce(sum(amount_lychee) filter (where event_name = 'LYCHEE_CONSUMED'), 0) as lychee_consumed,
+                       count(*) filter (where event_name = 'PAYMENT_SUCCESS') as paid_orders,
+                       count(distinct user_id) filter (where event_name = 'PAYMENT_SUCCESS') as paid_users,
+                       coalesce(sum(amount_cents) filter (where event_name = 'PAYMENT_SUCCESS'), 0) as revenue_cents,
+                       count(*) filter (where event_name = 'POST_CREATED') as post_created
+                """ + parts.fromWhere, (rs, rowNum) -> new BehaviorSummary(
+                rs.getLong("total_events"),
+                rs.getLong("active_visitors"),
+                rs.getLong("active_users"),
+                rs.getLong("ai_users"),
+                rs.getLong("ai_runs"),
+                rs.getLong("lychee_consumed"),
+                rs.getLong("paid_orders"),
+                rs.getLong("paid_users"),
+                rs.getLong("revenue_cents"),
+                rs.getLong("post_created")
+        ), parts.args.toArray());
+    }
+
+    private List<ConversionMetric> conversionFunnel(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        EventCounts counts = jdbcTemplate.queryForObject("""
+                select count(*) filter (where event_name = 'AI_TOOL_CARD_EXPOSED') as exposed,
+                       count(*) filter (where event_name = 'AI_TOOL_CARD_CLICKED') as clicked,
+                       count(*) filter (where event_name = 'AI_TOOL_DETAIL_VIEW') as detail_views,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_CLICKED') as run_clicks,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as run_success,
+                       count(*) filter (where event_name = 'RECHARGE_ENTRY_CLICKED') as recharge_clicks,
+                       count(*) filter (where event_name = 'PAYMENT_BUTTON_CLICKED') as payment_clicks,
+                       count(*) filter (where event_name = 'PAYMENT_ORDER_CREATED') as payment_orders,
+                       count(*) filter (where event_name = 'PAYMENT_SUCCESS') as payment_success
+                """ + parts.fromWhere, (rs, rowNum) -> new EventCounts(
+                rs.getLong("exposed"),
+                rs.getLong("clicked"),
+                rs.getLong("detail_views"),
+                rs.getLong("run_clicks"),
+                rs.getLong("run_success"),
+                rs.getLong("recharge_clicks"),
+                rs.getLong("payment_clicks"),
+                rs.getLong("payment_orders"),
+                rs.getLong("payment_success")
+        ), parts.args.toArray());
+        if (counts == null) {
+            counts = new EventCounts(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+        return List.of(
+                new ConversionMetric("工具曝光 -> 点击", counts.exposed(), counts.clicked()),
+                new ConversionMetric("详情查看 -> 点击运行", counts.detailViews(), counts.runClicks()),
+                new ConversionMetric("点击运行 -> 运行成功", counts.runClicks(), counts.runSuccess()),
+                new ConversionMetric("充值入口 -> 支付按钮", counts.rechargeClicks(), counts.paymentClicks()),
+                new ConversionMetric("支付按钮 -> 创建订单", counts.paymentClicks(), counts.paymentOrders()),
+                new ConversionMetric("创建订单 -> 支付成功", counts.paymentOrders(), counts.paymentSuccess())
+        );
+    }
+
+    private RetentionSummary retentionSummary(LocalDateTime from, LocalDateTime to) {
+        LocalDateTime cohortFrom = from == null ? LocalDate.now().minusDays(30).atStartOfDay() : from;
+        LocalDateTime cohortTo = to == null ? LocalDate.now().plusDays(1).atStartOfDay() : to;
+        return jdbcTemplate.queryForObject("""
+                with first_ai as (
+                    select user_id, min(occurred_at) as first_at
+                    from public.user_behavior_event
+                    where event_name = 'AI_TOOL_RUN_SUCCESS'
+                      and user_id is not null
+                      and occurred_at >= ?
+                      and occurred_at < ?
+                    group by user_id
+                ),
+                first_paid as (
+                    select user_id, min(occurred_at) as first_at
+                    from public.user_behavior_event
+                    where event_name = 'PAYMENT_SUCCESS'
+                      and user_id is not null
+                      and occurred_at >= ?
+                      and occurred_at < ?
+                    group by user_id
+                )
+                select (select count(*) from first_ai) as first_ai_users,
+                       (select count(*) from first_ai f where exists (
+                           select 1 from public.user_behavior_event e
+                           where e.user_id = f.user_id
+                             and e.event_name = 'AI_TOOL_RUN_SUCCESS'
+                             and e.occurred_at >= f.first_at + interval '1 day'
+                             and e.occurred_at < f.first_at + interval '2 day'
+                       )) as ai_d1_users,
+                       (select count(*) from first_ai f where exists (
+                           select 1 from public.user_behavior_event e
+                           where e.user_id = f.user_id
+                             and e.event_name = 'AI_TOOL_RUN_SUCCESS'
+                             and e.occurred_at > f.first_at
+                             and e.occurred_at < f.first_at + interval '8 day'
+                       )) as ai_d7_users,
+                       (select count(*) from first_paid) as first_paid_users,
+                       (select count(*) from first_paid f where exists (
+                           select 1 from public.user_behavior_event e
+                           where e.user_id = f.user_id
+                             and e.event_name in ('AI_TOOL_RUN_SUCCESS', 'LYCHEE_CONSUMED')
+                             and e.occurred_at > f.first_at
+                             and e.occurred_at < f.first_at + interval '8 day'
+                       )) as paid_d7_users
+                """, (rs, rowNum) -> new RetentionSummary(
+                rs.getLong("first_ai_users"),
+                rs.getLong("ai_d1_users"),
+                rs.getLong("ai_d7_users"),
+                rs.getLong("first_paid_users"),
+                rs.getLong("paid_d7_users")
+        ), Timestamp.valueOf(cohortFrom), Timestamp.valueOf(cohortTo), Timestamp.valueOf(cohortFrom), Timestamp.valueOf(cohortTo));
+    }
+
+    private List<BehaviorTrendRow> behaviorTrend(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        return jdbcTemplate.query("""
+                select occurred_at::date as day,
+                       count(distinct coalesce(user_id::text, anonymous_id, session_id)) as visitors,
+                       count(distinct user_id) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as ai_users,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as ai_runs,
+                       coalesce(sum(amount_lychee) filter (where event_name = 'LYCHEE_CONSUMED'), 0) as lychee_consumed,
+                       count(*) filter (where event_name = 'PAYMENT_SUCCESS') as paid_orders,
+                       coalesce(sum(amount_cents) filter (where event_name = 'PAYMENT_SUCCESS'), 0) as revenue_cents
+                """ + parts.fromWhere + """
+                group by occurred_at::date
+                order by day desc
+                limit 30
+                """, (rs, rowNum) -> new BehaviorTrendRow(
+                rs.getDate("day").toLocalDate(),
+                rs.getLong("visitors"),
+                rs.getLong("ai_users"),
+                rs.getLong("ai_runs"),
+                rs.getLong("lychee_consumed"),
+                rs.getLong("paid_orders"),
+                rs.getLong("revenue_cents")
+        ), parts.args.toArray());
+    }
+
+    private List<TopBehaviorObjectRow> topBehaviorObjects(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        parts.add("and object_type = 'AI_TOOL' and object_id is not null");
+        return jdbcTemplate.query("""
+                select object_id,
+                       max(object_title_snapshot) as object_title,
+                       count(*) filter (where event_name = 'AI_TOOL_CARD_EXPOSED') as exposures,
+                       count(*) filter (where event_name in ('AI_TOOL_CARD_CLICKED', 'AI_TOOL_DETAIL_VIEW')) as clicks,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as runs,
+                       coalesce(sum(amount_lychee) filter (where event_name = 'LYCHEE_CONSUMED'), 0) as lychee_consumed
+                """ + parts.fromWhere + """
+                group by object_id
+                order by runs desc, clicks desc, exposures desc
+                limit 20
+                """, (rs, rowNum) -> new TopBehaviorObjectRow(
+                rs.getString("object_id"),
+                rs.getString("object_title"),
+                rs.getLong("exposures"),
+                rs.getLong("clicks"),
+                rs.getLong("runs"),
+                rs.getLong("lychee_consumed")
+        ), parts.args.toArray());
+    }
+
+    private PageResult<BehaviorEventRow> behaviorEvents(String eventName, String keyword, LocalDateTime from, LocalDateTime to, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.user_behavior_event e
+                left join public.app_user u on u.id = e.user_id
+                where 1 = 1
+                """);
+        addDateRange(parts, "e.occurred_at", from, to);
+        if (hasText(eventName)) {
+            parts.add("and e.event_name = ?", eventName.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        u.phone ilike ? or u.nickname ilike ? or e.anonymous_id ilike ?
+                        or e.session_id ilike ? or e.object_id ilike ? or e.object_title_snapshot ilike ?
+                        or e.event_name ilike ?
+                    )
+                    """, like, like, like, like, like, like, like);
+        }
+        String select = """
+                select e.id, e.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       e.anonymous_id, e.session_id, e.event_name, e.event_category, e.page_key, e.source,
+                       e.object_type, e.object_id, e.object_title_snapshot, e.amount_lychee, e.amount_cents,
+                       e.path, e.referrer, e.utm_source, e.utm_campaign, e.ip_address, e.user_agent,
+                       e.metadata::text as metadata_json, e.occurred_at
+                """;
+        return queryPage(select, parts, "order by e.occurred_at desc, e.id desc", page, size, this::mapBehaviorEventRow);
+    }
+
+    private SqlParts behaviorDateParts(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = new SqlParts("from public.user_behavior_event e where 1 = 1");
+        addDateRange(parts, "e.occurred_at", from, to);
+        return parts;
+    }
+
     public PageResult<AuditRow> auditLogs(String keyword, int page, int size) {
         SqlParts parts = new SqlParts("from public.admin_audit_log l where 1 = 1");
         if (hasText(keyword)) {
@@ -2151,6 +2372,47 @@ public class AdminDataService {
         );
     }
 
+    private BehaviorEventRow mapBehaviorEventRow(ResultSet rs) throws SQLException {
+        return new BehaviorEventRow(
+                rs.getLong("id"),
+                rs.getObject("user_id", Long.class),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getString("anonymous_id"),
+                rs.getString("session_id"),
+                rs.getString("event_name"),
+                rs.getString("event_category"),
+                rs.getString("page_key"),
+                rs.getString("source"),
+                rs.getString("object_type"),
+                rs.getString("object_id"),
+                rs.getString("object_title_snapshot"),
+                rs.getObject("amount_lychee", Integer.class),
+                rs.getObject("amount_cents", Integer.class),
+                rs.getString("path"),
+                rs.getString("referrer"),
+                rs.getString("utm_source"),
+                rs.getString("utm_campaign"),
+                rs.getString("ip_address"),
+                rs.getString("user_agent"),
+                rs.getString("metadata_json"),
+                rs.getObject("occurred_at", LocalDateTime.class)
+        );
+    }
+
+    private record EventCounts(
+            long exposed,
+            long clicked,
+            long detailViews,
+            long runClicks,
+            long runSuccess,
+            long rechargeClicks,
+            long paymentClicks,
+            long paymentOrders,
+            long paymentSuccess
+    ) {
+    }
+
     private PaymentOrderRow mapPaymentOrderRow(ResultSet rs) throws SQLException {
         return new PaymentOrderRow(
                 rs.getLong("id"),
@@ -2498,7 +2760,7 @@ public class AdminDataService {
             });
             return values == null
                     ? List.of()
-                    : values.stream().filter(this::hasText).toList();
+                    : values.stream().filter(AdminDataService::hasText).toList();
         } catch (Exception ex) {
             return List.of();
         }
@@ -2587,7 +2849,7 @@ public class AdminDataService {
         }
     }
 
-    private String firstNonBlank(String first, String fallback) {
+    private static String firstNonBlank(String first, String fallback) {
         return hasText(first) ? first.trim() : fallback;
     }
 
@@ -2625,7 +2887,7 @@ public class AdminDataService {
         return value.substring(0, 2) + "****" + value.substring(value.length() - 2);
     }
 
-    private boolean hasText(String value) {
+    private static boolean hasText(String value) {
         return value != null && !value.trim().isEmpty();
     }
 
@@ -3041,6 +3303,116 @@ public class AdminDataService {
     ) {
     }
 
+    public record BehaviorAnalytics(
+            BehaviorSummary summary,
+            List<ConversionMetric> funnel,
+            RetentionSummary retention,
+            List<BehaviorTrendRow> trend,
+            List<TopBehaviorObjectRow> topObjects,
+            PageResult<BehaviorEventRow> events
+    ) {
+    }
+
+    public record BehaviorSummary(
+            long totalEvents,
+            long activeVisitors,
+            long activeUsers,
+            long aiUsers,
+            long aiRuns,
+            long lycheeConsumed,
+            long paidOrders,
+            long paidUsers,
+            long revenueCents,
+            long postCreated
+    ) {
+        public String revenueYuan() { return formatCents(revenueCents); }
+    }
+
+    public record ConversionMetric(
+            String name,
+            long baseCount,
+            long convertedCount
+    ) {
+        public String rateText() {
+            if (baseCount <= 0) {
+                return "0.00%";
+            }
+            return "%.2f%%".formatted(convertedCount * 100.0 / baseCount);
+        }
+    }
+
+    public record RetentionSummary(
+            long firstAiUsers,
+            long aiD1Users,
+            long aiD7Users,
+            long firstPaidUsers,
+            long paidD7Users
+    ) {
+        public String aiD1RateText() { return rate(aiD1Users, firstAiUsers); }
+        public String aiD7RateText() { return rate(aiD7Users, firstAiUsers); }
+        public String paidD7RateText() { return rate(paidD7Users, firstPaidUsers); }
+    }
+
+    public record BehaviorTrendRow(
+            LocalDate day,
+            long visitors,
+            long aiUsers,
+            long aiRuns,
+            long lycheeConsumed,
+            long paidOrders,
+            long revenueCents
+    ) {
+        public String revenueYuan() { return formatCents(revenueCents); }
+    }
+
+    public record TopBehaviorObjectRow(
+            String objectId,
+            String objectTitle,
+            long exposures,
+            long clicks,
+            long runs,
+            long lycheeConsumed
+    ) {
+        public String clickRateText() { return rate(clicks, exposures); }
+        public String runRateText() { return rate(runs, clicks); }
+    }
+
+    public record BehaviorEventRow(
+            long id,
+            Long userId,
+            String userPhone,
+            String userNickname,
+            String anonymousId,
+            String sessionId,
+            String eventName,
+            String eventCategory,
+            String pageKey,
+            String source,
+            String objectType,
+            String objectId,
+            String objectTitleSnapshot,
+            Integer amountLychee,
+            Integer amountCents,
+            String path,
+            String referrer,
+            String utmSource,
+            String utmCampaign,
+            String ipAddress,
+            String userAgent,
+            String metadataJson,
+            LocalDateTime occurredAt
+    ) {
+        public String amountYuan() {
+            return amountCents == null ? "-" : formatCents(amountCents);
+        }
+        public String actorLabel() {
+            if (userId != null) {
+                return firstNonBlank(userNickname, userPhone);
+            }
+            return firstNonBlank(anonymousId, sessionId);
+        }
+    }
+
     public record BillingSummary(
             long paidOrderCount,
             long totalAmountCents,
@@ -3285,5 +3657,12 @@ public class AdminDataService {
 
     private static String formatCents(long cents) {
         return "%.2f".formatted(cents / 100.0);
+    }
+
+    private static String rate(long numerator, long denominator) {
+        if (denominator <= 0) {
+            return "0.00%";
+        }
+        return "%.2f%%".formatted(numerator * 100.0 / denominator);
     }
 }

@@ -51,7 +51,67 @@ public class SchemaMaintenance implements ApplicationRunner {
         ensureHtmlTemplateColumns();
         ensurePostUpdateSubmissionSchema();
         ensureCreatorRevenueSchema();
+        ensureUserBehaviorEventSchema();
         log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensureUserBehaviorEventSchema() {
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.user_behavior_event_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.user_behavior_event (
+                    id bigint NOT NULL DEFAULT nextval('public.user_behavior_event_id_seq'::regclass),
+                    user_id bigint,
+                    anonymous_id varchar(96),
+                    session_id varchar(96),
+                    event_name varchar(64) NOT NULL,
+                    event_category varchar(32) NOT NULL,
+                    page_key varchar(64),
+                    source varchar(64),
+                    object_type varchar(32),
+                    object_id varchar(96),
+                    object_title_snapshot varchar(200),
+                    amount_lychee integer,
+                    amount_cents integer,
+                    path varchar(500),
+                    method varchar(16),
+                    referrer varchar(1000),
+                    utm_source varchar(128),
+                    utm_campaign varchar(128),
+                    ip_address varchar(128),
+                    user_agent varchar(500),
+                    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    occurred_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_user_behavior_event PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS user_id bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS anonymous_id varchar(96)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS session_id varchar(96)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS event_name varchar(64) NOT NULL DEFAULT 'UNKNOWN'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS event_category varchar(32) NOT NULL DEFAULT 'OTHER'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS page_key varchar(64)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS source varchar(64)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS object_type varchar(32)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS object_id varchar(96)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS object_title_snapshot varchar(200)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS amount_lychee integer");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS amount_cents integer");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS path varchar(500)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS method varchar(16)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS referrer varchar(1000)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS utm_source varchar(128)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS utm_campaign varchar(128)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS ip_address varchar(128)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS user_agent varchar(500)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}'::jsonb");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS occurred_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.user_behavior_event ADD COLUMN IF NOT EXISTS created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_behavior_event_occurred ON public.user_behavior_event(occurred_at DESC, id DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_behavior_event_name_occurred ON public.user_behavior_event(event_name, occurred_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_behavior_event_user_occurred ON public.user_behavior_event(user_id, occurred_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_behavior_event_object_occurred ON public.user_behavior_event(object_type, object_id, occurred_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_behavior_event_session_occurred ON public.user_behavior_event(session_id, occurred_at DESC)");
     }
 
     private void ensureCreatorRevenueSchema() {

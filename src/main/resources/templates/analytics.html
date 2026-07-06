@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('商业闭环分析')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('商业闭环分析')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+
+    <form class="filters" th:action="@{/analytics}" method="get">
+      <input type="date" name="from" th:value="${from}">
+      <input type="date" name="to" th:value="${to}">
+      <input name="event_name" placeholder="事件名" th:value="${eventName}">
+      <input name="keyword" placeholder="用户、工具、匿名 ID" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+
+    <section class="stats">
+      <div class="stat">事件数<strong th:text="${analytics.summary.totalEvents}">0</strong></div>
+      <div class="stat">活跃访客<strong th:text="${analytics.summary.activeVisitors}">0</strong></div>
+      <div class="stat">登录活跃用户<strong th:text="${analytics.summary.activeUsers}">0</strong></div>
+      <div class="stat">AI 使用用户<strong th:text="${analytics.summary.aiUsers}">0</strong></div>
+      <div class="stat">AI 运行次数<strong th:text="${analytics.summary.aiRuns}">0</strong></div>
+      <div class="stat">消耗灵感<strong th:text="${analytics.summary.lycheeConsumed}">0</strong></div>
+      <div class="stat">付费用户<strong th:text="${analytics.summary.paidUsers}">0</strong></div>
+      <div class="stat">收入<strong th:text="${'¥' + analytics.summary.revenueYuan()}">¥0.00</strong></div>
+    </section>
+
+    <section class="card">
+      <h2>商业闭环漏斗</h2>
+      <table>
+        <thead><tr><th>环节</th><th>前一步</th><th>完成</th><th>转化率</th></tr></thead>
+        <tbody>
+        <tr th:each="item : ${analytics.funnel}">
+          <td th:text="${item.name}"></td>
+          <td th:text="${item.baseCount}">0</td>
+          <td th:text="${item.convertedCount}">0</td>
+          <td><strong th:text="${item.rateText()}">0.00%</strong></td>
+        </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="stats">
+      <div class="stat">首次 AI 使用用户<strong th:text="${analytics.retention.firstAiUsers}">0</strong></div>
+      <div class="stat">AI D1 复用<strong th:text="${analytics.retention.aiD1RateText()}">0.00%</strong></div>
+      <div class="stat">AI D7 复用<strong th:text="${analytics.retention.aiD7RateText()}">0.00%</strong></div>
+      <div class="stat">首次付费用户<strong th:text="${analytics.retention.firstPaidUsers}">0</strong></div>
+      <div class="stat">付费后 D7 使用<strong th:text="${analytics.retention.paidD7RateText()}">0.00%</strong></div>
+    </section>
+
+    <section class="card">
+      <h2>每日趋势</h2>
+      <table>
+        <thead><tr><th>日期</th><th>访客</th><th>AI 用户</th><th>AI 运行</th><th>消耗灵感</th><th>付费订单</th><th>收入</th></tr></thead>
+        <tbody>
+        <tr th:each="row : ${analytics.trend}">
+          <td th:text="${row.day}"></td>
+          <td th:text="${row.visitors}">0</td>
+          <td th:text="${row.aiUsers}">0</td>
+          <td th:text="${row.aiRuns}">0</td>
+          <td th:text="${row.lycheeConsumed}">0</td>
+          <td th:text="${row.paidOrders}">0</td>
+          <td th:text="${'¥' + row.revenueYuan()}">¥0.00</td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(analytics.trend)}"><td colspan="7" class="muted">暂无趋势数据</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>作品/工具商业排行</h2>
+      <table>
+        <thead><tr><th>工具</th><th>曝光</th><th>点击/查看</th><th>点击率</th><th>运行</th><th>点击到运行</th><th>消耗灵感</th></tr></thead>
+        <tbody>
+        <tr th:each="item : ${analytics.topObjects}">
+          <td>
+            <span th:text="${item.objectTitle ?: '-'}"></span>
+            <div class="muted" th:text="${item.objectId}"></div>
+          </td>
+          <td th:text="${item.exposures}">0</td>
+          <td th:text="${item.clicks}">0</td>
+          <td th:text="${item.clickRateText()}">0.00%</td>
+          <td th:text="${item.runs}">0</td>
+          <td th:text="${item.runRateText()}">0.00%</td>
+          <td th:text="${item.lycheeConsumed}">0</td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(analytics.topObjects)}"><td colspan="7" class="muted">暂无工具排行数据</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>行为明细</h2>
+      <table>
+        <thead><tr><th>ID</th><th>用户/访客</th><th>事件</th><th>页面/来源</th><th>对象</th><th>金额/灵感</th><th>时间</th></tr></thead>
+        <tbody>
+        <tr th:each="event : ${analytics.events.items}">
+          <td th:text="${event.id}"></td>
+          <td>
+            <a th:if="${event.userId != null}" th:href="@{/users/{id}(id=${event.userId})}" th:text="${event.actorLabel()}"></a>
+            <span th:unless="${event.userId != null}" th:text="${event.actorLabel() ?: '-'}"></span>
+            <div class="muted" th:if="${event.ipAddress}" th:text="${event.ipAddress}"></div>
+          </td>
+          <td>
+            <span class="badge" th:text="${event.eventName}"></span>
+            <div class="muted" th:text="${event.eventCategory}"></div>
+          </td>
+          <td>
+            <span th:text="${event.pageKey ?: '-'}"></span>
+            <div class="muted" th:text="${event.source ?: event.path}"></div>
+          </td>
+          <td>
+            <span th:text="${event.objectTitleSnapshot ?: event.objectType ?: '-'}"></span>
+            <div class="muted" th:text="${event.objectId ?: '-'}"></div>
+          </td>
+          <td>
+            <span th:if="${event.amountCents != null}" th:text="${'¥' + event.amountYuan()}"></span>
+            <span th:if="${event.amountLychee != null}"><span th:text="${event.amountLychee}"></span> 灵感</span>
+            <span th:if="${event.amountCents == null and event.amountLychee == null}">-</span>
+          </td>
+          <td th:text="${#temporals.format(event.occurredAt, 'yyyy-MM-dd HH:mm:ss')}"></td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(analytics.events.items)}"><td colspan="7" class="muted">暂无行为明细</td></tr>
+        </tbody>
+      </table>
+      <div th:replace="~{fragments :: pager(${analytics.events}, '/analytics')}"></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
