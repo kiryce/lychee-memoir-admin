@@ -99,6 +99,46 @@ public class AdminCreatorApiController {
         return dataService.creatorPayouts(firstNonNull(creatorUserId, creatorUserIdSnake), page, size);
     }
 
+    @GetMapping("/creator-payout-requests")
+    public PageResult<AdminDataService.CreatorPayoutRequestRow> creatorPayoutRequests(
+            @RequestParam(required = false, name = "creatorUserId") Long creatorUserId,
+            @RequestParam(required = false, name = "creator_user_id") Long creatorUserIdSnake,
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return dataService.creatorPayoutRequests(firstNonNull(creatorUserId, creatorUserIdSnake), status, page, size);
+    }
+
+    @PostMapping("/creator-payout-requests/{id}/pay")
+    public AdminDataService.CreatorPayoutRequestRow payCreatorPayoutRequest(
+            @PathVariable long id,
+            @RequestBody(required = false) CreatorPayoutRequestPayRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        return dataService.payCreatorPayoutRequest(
+                id,
+                body == null ? null : body.externalTradeNo(),
+                body == null ? null : body.note(),
+                adminPhone(principal),
+                request);
+    }
+
+    @PostMapping("/creator-payout-requests/{id}/reject")
+    public AdminDataService.CreatorPayoutRequestRow rejectCreatorPayoutRequest(
+            @PathVariable long id,
+            @RequestBody(required = false) CreatorPayoutRequestRejectRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        return dataService.rejectCreatorPayoutRequest(
+                id,
+                body == null ? null : body.reviewNote(),
+                adminPhone(principal),
+                request);
+    }
+
     @GetMapping("/creator-applications")
     public PageResult<AdminDataService.CreatorApplicationRow> creatorApplications(
             @RequestParam(required = false) String status,
@@ -174,5 +214,11 @@ public class AdminCreatorApiController {
     }
 
     public record CreatorApplicationReviewRequest(String reviewNote) {
+    }
+
+    public record CreatorPayoutRequestPayRequest(String externalTradeNo, String note) {
+    }
+
+    public record CreatorPayoutRequestRejectRequest(String reviewNote) {
     }
 }

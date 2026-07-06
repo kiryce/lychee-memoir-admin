@@ -192,6 +192,40 @@ public class SchemaMaintenance implements ApplicationRunner {
                 )
                 """);
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_payout_creator_created ON public.creator_payout(creator_user_id, created_at DESC)");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_payout_request_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_payout_request (
+                    id bigint NOT NULL DEFAULT nextval('public.creator_payout_request_id_seq'::regclass),
+                    creator_user_id bigint NOT NULL,
+                    amount_cents integer NOT NULL DEFAULT 0,
+                    alipay_account_snapshot varchar(128) NOT NULL,
+                    alipay_real_name_snapshot varchar(64) NOT NULL,
+                    status varchar(20) NOT NULL DEFAULT 'PENDING',
+                    payout_id bigint,
+                    request_note varchar(500),
+                    reviewed_by varchar(64),
+                    review_note varchar(500),
+                    reviewed_at timestamp,
+                    paid_at timestamp,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_creator_payout_request PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS payout_id bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS request_note varchar(500)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS reviewed_by varchar(64)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS review_note varchar(500)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS reviewed_at timestamp");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS paid_at timestamp");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_payout_request ADD COLUMN IF NOT EXISTS updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_payout_request_status_created ON public.creator_payout_request(status, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_payout_request_creator_created ON public.creator_payout_request(creator_user_id, created_at DESC)");
+        jdbcTemplate.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_payout_request_creator_pending
+                ON public.creator_payout_request(creator_user_id)
+                WHERE status = 'PENDING'
+                """);
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_application_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("""
                 CREATE TABLE IF NOT EXISTS public.creator_application (

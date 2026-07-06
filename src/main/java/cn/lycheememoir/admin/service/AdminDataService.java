@@ -46,6 +46,7 @@ public class AdminDataService {
     private static final List<String> MEMBERSHIP_PLANS = List.of("FREE", "STARTER", "PRO", "ADVANCED", "FLAGSHIP");
     private static final List<String> CREATOR_APPLICATION_STATUSES = List.of("PENDING", "APPROVED", "REJECTED");
     private static final List<String> CREATOR_EARNING_STATUSES = List.of("EARNED", "PAID", "VOIDED");
+    private static final List<String> CREATOR_PAYOUT_REQUEST_STATUSES = List.of("PENDING", "PAID", "REJECTED");
     private static final List<String> ACTIVITY_IMAGE_FIELDS = List.of("poster_url", "group_qr_url", "qa_group_qr_url", "claim_qr_url");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
@@ -1420,6 +1421,107 @@ public class AdminDataService {
         return queryPage(select, parts, "order by p.created_at desc, p.id desc", page, size, this::mapCreatorPayoutRow);
     }
 
+    public PageResult<CreatorPayoutRequestRow> creatorPayoutRequests(Long creatorUserId, String status, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_payout_request r
+                join public.app_user u on u.id = r.creator_user_id
+                where 1 = 1
+                """);
+        if (creatorUserId != null) {
+            parts.add("and r.creator_user_id = ?", creatorUserId);
+        }
+        if (hasText(status)) {
+            parts.add("and r.status = ?", normalizeStatus(status, CREATOR_PAYOUT_REQUEST_STATUSES, "提现申请状态无效"));
+        }
+        String select = """
+                select r.id, r.creator_user_id, u.phone as creator_phone, u.nickname as creator_nickname,
+                       r.amount_cents, r.alipay_account_snapshot, r.alipay_real_name_snapshot,
+                       r.status, r.payout_id, r.request_note, r.reviewed_by, r.review_note,
+                       r.reviewed_at, r.paid_at, r.created_at, r.updated_at
+                """;
+        return queryPage(select, parts, "order by r.created_at desc, r.id desc", page, size, this::mapCreatorPayoutRequestRow);
+    }
+
+    @Transactional
+    public CreatorPayoutRequestRow payCreatorPayoutRequest(
+            long requestId,
+            String externalTradeNo,
+            String note,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        CreatorPayoutRequestSeed seed = lockCreatorPayoutRequest(requestId);
+        if (!"PENDING".equals(seed.status())) {
+            throw new IllegalArgumentException("提现申请已处理");
+        }
+        if (seed.amountCents() <= 0) {
+            throw new IllegalArgumentException("提现申请金额无效");
+        }
+        long payoutId = createCreatorPayoutInternal(
+                seed.creatorUserId(),
+                (long) seed.amountCents(),
+                externalTradeNo,
+                note,
+                actorPhone,
+                request,
+                false,
+                seed.alipayAccount(),
+                seed.alipayRealName());
+        int updated = jdbcTemplate.update("""
+                update public.creator_payout_request
+                set status = 'PAID',
+                    payout_id = ?,
+                    reviewed_by = ?,
+                    review_note = ?,
+                    reviewed_at = CURRENT_TIMESTAMP,
+                    paid_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and status = 'PENDING'
+                """, payoutId, actorPhone, limit(nullIfBlank(note), 500), requestId);
+        requireUpdated(updated, "提现申请已处理");
+        auditService.record(actorPhone, "PAY_CREATOR_PAYOUT_REQUEST", "creator_payout_request", requestId,
+                "creatorUserId=%d; payoutId=%d; amountCents=%d".formatted(seed.creatorUserId(), payoutId, seed.amountCents()), request);
+        return creatorPayoutRequest(requestId);
+    }
+
+    @Transactional
+    public CreatorPayoutRequestRow rejectCreatorPayoutRequest(
+            long requestId,
+            String reviewNote,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        CreatorPayoutRequestSeed seed = lockCreatorPayoutRequest(requestId);
+        if (!"PENDING".equals(seed.status())) {
+            throw new IllegalArgumentException("提现申请已处理");
+        }
+        int updated = jdbcTemplate.update("""
+                update public.creator_payout_request
+                set status = 'REJECTED',
+                    reviewed_by = ?,
+                    review_note = ?,
+                    reviewed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and status = 'PENDING'
+                """, actorPhone, limit(nullIfBlank(reviewNote), 500), requestId);
+        requireUpdated(updated, "提现申请已处理");
+        auditService.record(actorPhone, "REJECT_CREATOR_PAYOUT_REQUEST", "creator_payout_request", requestId,
+                "creatorUserId=%d; amountCents=%d".formatted(seed.creatorUserId(), seed.amountCents()), request);
+        return creatorPayoutRequest(requestId);
+    }
+
+    public CreatorPayoutRequestRow creatorPayoutRequest(long requestId) {
+        return jdbcTemplate.queryForObject("""
+                select r.id, r.creator_user_id, u.phone as creator_phone, u.nickname as creator_nickname,
+                       r.amount_cents, r.alipay_account_snapshot, r.alipay_real_name_snapshot,
+                       r.status, r.payout_id, r.request_note, r.reviewed_by, r.review_note,
+                       r.reviewed_at, r.paid_at, r.created_at, r.updated_at
+                from public.creator_payout_request r
+                join public.app_user u on u.id = r.creator_user_id
+                where r.id = ?
+                """, (rs, rowNum) -> mapCreatorPayoutRequestRow(rs), requestId);
+    }
+
     @Transactional
     public long createCreatorPayout(
             long creatorUserId,
@@ -1428,6 +1530,20 @@ public class AdminDataService {
             String note,
             String actorPhone,
             HttpServletRequest request
+    ) {
+        return createCreatorPayoutInternal(creatorUserId, amountCents, externalTradeNo, note, actorPhone, request, true, null, null);
+    }
+
+    private long createCreatorPayoutInternal(
+            long creatorUserId,
+            Long amountCents,
+            String externalTradeNo,
+            String note,
+            String actorPhone,
+            HttpServletRequest request,
+            boolean requireFullAmount,
+            String alipayAccountOverride,
+            String alipayRealNameOverride
     ) {
         CreatorPayoutSeed seed = jdbcTemplate.query("""
                 select u.id, u.phone, u.nickname, u.alipay_account, u.alipay_real_name
@@ -1461,14 +1577,20 @@ public class AdminDataService {
         ), creatorUserId);
         long payableCentiCents = ledgers.stream().mapToLong(CreatorPayoutLedgerSeed::unpaidCentiCents).sum();
         long payableCents = payableCentiCents / 100;
-        if (!hasText(seed.alipayAccount()) || !hasText(seed.alipayRealName())) {
+        String payoutAlipayAccount = firstNonBlank(alipayAccountOverride, seed.alipayAccount());
+        String payoutAlipayRealName = firstNonBlank(alipayRealNameOverride, seed.alipayRealName());
+        if (!hasText(payoutAlipayAccount) || !hasText(payoutAlipayRealName)) {
             throw new IllegalArgumentException("创作者尚未配置支付宝账号和实名");
         }
         if (payableCents <= 0) {
             throw new IllegalArgumentException("当前没有可打款收益");
         }
-        if (amountCents != null && amountCents.longValue() != payableCents) {
+        long payoutCents = amountCents == null ? payableCents : amountCents;
+        if (requireFullAmount && amountCents != null && amountCents.longValue() != payableCents) {
             throw new IllegalArgumentException("当前版本请按可打款金额全额登记打款");
+        }
+        if (payoutCents <= 0 || payoutCents > payableCents) {
+            throw new IllegalArgumentException("打款金额不能大于当前可打款金额");
         }
         Long payoutId = jdbcTemplate.queryForObject("""
                 insert into public.creator_payout(
@@ -1479,13 +1601,13 @@ public class AdminDataService {
                 returning id
                 """, Long.class,
                 creatorUserId,
-                payableCents,
-                seed.alipayAccount(),
-                seed.alipayRealName(),
+                payoutCents,
+                payoutAlipayAccount,
+                payoutAlipayRealName,
                 actorPhone,
                 nullIfBlank(externalTradeNo),
                 limit(nullIfBlank(note), 500));
-        long remainingPayoutCentiCents = payableCents * 100;
+        long remainingPayoutCentiCents = payoutCents * 100;
         for (CreatorPayoutLedgerSeed ledger : ledgers) {
             if (remainingPayoutCentiCents <= 0) {
                 break;
@@ -1505,7 +1627,7 @@ public class AdminDataService {
         }
         auditService.record(actorPhone, "CREATE_CREATOR_PAYOUT", "creator_payout", payoutId,
                 "creatorUserId=%d; amountCents=%d; alipay=%s; note=%s".formatted(
-                        creatorUserId, payableCents, maskAlipay(seed.alipayAccount()), limit(note, 120)),
+                        creatorUserId, payoutCents, maskAlipay(payoutAlipayAccount), limit(note, 120)),
                 request);
         return payoutId == null ? 0 : payoutId;
     }
@@ -2628,6 +2750,27 @@ public class AdminDataService {
         );
     }
 
+    private CreatorPayoutRequestRow mapCreatorPayoutRequestRow(ResultSet rs) throws SQLException {
+        return new CreatorPayoutRequestRow(
+                rs.getLong("id"),
+                rs.getLong("creator_user_id"),
+                rs.getString("creator_phone"),
+                rs.getString("creator_nickname"),
+                rs.getInt("amount_cents"),
+                rs.getString("alipay_account_snapshot"),
+                rs.getString("alipay_real_name_snapshot"),
+                rs.getString("status"),
+                rs.getObject("payout_id", Long.class),
+                rs.getString("request_note"),
+                rs.getString("reviewed_by"),
+                rs.getString("review_note"),
+                rs.getObject("reviewed_at", LocalDateTime.class),
+                rs.getObject("paid_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
     private AuditRow mapAuditRow(ResultSet rs) throws SQLException {
         return new AuditRow(
                 rs.getLong("id"),
@@ -2997,6 +3140,27 @@ public class AdminDataService {
                     rs.getLong("id"),
                     rs.getLong("user_id"),
                     rs.getString("wechat_id"),
+                    rs.getString("status")
+            );
+        }, id);
+    }
+
+    private CreatorPayoutRequestSeed lockCreatorPayoutRequest(long id) {
+        return jdbcTemplate.query("""
+                select id, creator_user_id, amount_cents, alipay_account_snapshot, alipay_real_name_snapshot, status
+                from public.creator_payout_request
+                where id = ?
+                for update
+                """, rs -> {
+            if (!rs.next()) {
+                throw new IllegalArgumentException("提现申请不存在");
+            }
+            return new CreatorPayoutRequestSeed(
+                    rs.getLong("id"),
+                    rs.getLong("creator_user_id"),
+                    rs.getInt("amount_cents"),
+                    rs.getString("alipay_account_snapshot"),
+                    rs.getString("alipay_real_name_snapshot"),
                     rs.getString("status")
             );
         }, id);
@@ -3694,6 +3858,27 @@ public class AdminDataService {
         public String amountYuan() { return formatCents(amountCents); }
     }
 
+    public record CreatorPayoutRequestRow(
+            long id,
+            long creatorUserId,
+            String creatorPhone,
+            String creatorNickname,
+            int amountCents,
+            String alipayAccount,
+            String alipayRealName,
+            String status,
+            Long payoutId,
+            String requestNote,
+            String reviewedBy,
+            String reviewNote,
+            LocalDateTime reviewedAt,
+            LocalDateTime paidAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public String amountYuan() { return formatCents(amountCents); }
+    }
+
     public record PaymentOrderRow(
             long id,
             String publicId,
@@ -3806,6 +3991,16 @@ public class AdminDataService {
             long id,
             long userId,
             String wechatId,
+            String status
+    ) {
+    }
+
+    private record CreatorPayoutRequestSeed(
+            long id,
+            long creatorUserId,
+            int amountCents,
+            String alipayAccount,
+            String alipayRealName,
             String status
     ) {
     }
