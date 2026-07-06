@@ -44,6 +44,7 @@ public class AdminDataService {
     private static final List<String> PAYMENT_PRODUCT_TYPES = List.of("MEMBERSHIP", "LYCHEE_TOPUP");
     private static final List<String> MEMBERSHIP_STATUSES = List.of("ACTIVE", "EXPIRED");
     private static final List<String> MEMBERSHIP_PLANS = List.of("FREE", "STARTER", "PRO", "ADVANCED", "FLAGSHIP");
+    private static final List<String> CREATOR_APPLICATION_STATUSES = List.of("PENDING", "APPROVED", "REJECTED");
     private static final List<String> CREATOR_EARNING_STATUSES = List.of("EARNED", "PAID", "VOIDED");
     private static final List<String> ACTIVITY_IMAGE_FIELDS = List.of("poster_url", "group_qr_url", "qa_group_qr_url", "claim_qr_url");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
@@ -1249,6 +1250,98 @@ public class AdminDataService {
                 rs.getLong("payable_cents"),
                 rs.getLong("paid_cents")
         ));
+    }
+
+    public PageResult<CreatorApplicationRow> creatorApplications(String status, Long userId, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_application a
+                join public.app_user u on u.id = a.user_id
+                where 1 = 1
+                """);
+        if (hasText(status)) {
+            parts.add("and a.status = ?", normalizeStatus(status, CREATOR_APPLICATION_STATUSES, "创作者申请状态无效"));
+        }
+        if (userId != null) {
+            parts.add("and a.user_id = ?", userId);
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("""
+                    and (
+                        u.phone ilike ? or u.nickname ilike ? or a.wechat_id ilike ?
+                        or a.reason ilike ? or cast(a.id as text) = ?
+                    )
+                    """, like, like, like, like, keyword.trim());
+        }
+        String select = """
+                select a.id, a.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       coalesce(u.ai_treasure_engineer, false) as ai_treasure_engineer,
+                       a.wechat_id, a.reason, a.status, a.reviewed_by, a.review_note,
+                       a.reviewed_at, a.created_at, a.updated_at
+                """;
+        return queryPage(select, parts, "order by a.created_at desc, a.id desc", page, size, this::mapCreatorApplicationRow);
+    }
+
+    public CreatorApplicationRow creatorApplication(long id) {
+        return jdbcTemplate.queryForObject("""
+                select a.id, a.user_id, u.phone as user_phone, u.nickname as user_nickname,
+                       coalesce(u.ai_treasure_engineer, false) as ai_treasure_engineer,
+                       a.wechat_id, a.reason, a.status, a.reviewed_by, a.review_note,
+                       a.reviewed_at, a.created_at, a.updated_at
+                from public.creator_application a
+                join public.app_user u on u.id = a.user_id
+                where a.id = ?
+                """, (rs, rowNum) -> mapCreatorApplicationRow(rs), id);
+    }
+
+    @Transactional
+    public CreatorApplicationRow approveCreatorApplication(long id, String reviewNote, String actorPhone, HttpServletRequest request) {
+        CreatorApplicationSeed seed = lockCreatorApplication(id);
+        if (!"PENDING".equals(seed.status())) {
+            throw new IllegalArgumentException("创作者申请已审核");
+        }
+        int reviewed = jdbcTemplate.update("""
+                update public.creator_application
+                set status = 'APPROVED',
+                    reviewed_by = ?,
+                    review_note = ?,
+                    reviewed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and status = 'PENDING'
+                """, actorPhone, limit(nullIfBlank(reviewNote), 500), id);
+        requireUpdated(reviewed, "创作者申请已审核");
+        int enabled = jdbcTemplate.update("""
+                update public.app_user
+                set ai_treasure_engineer = true,
+                    creator_enabled_at = coalesce(creator_enabled_at, CURRENT_TIMESTAMP),
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and deleted_at is null
+                """, seed.userId());
+        requireUpdated(enabled, "申请用户不存在");
+        auditService.record(actorPhone, "APPROVE_CREATOR_APPLICATION", "creator_application", id,
+                "userId=%d; wechatId=%s".formatted(seed.userId(), seed.wechatId()), request);
+        return creatorApplication(id);
+    }
+
+    @Transactional
+    public CreatorApplicationRow rejectCreatorApplication(long id, String reviewNote, String actorPhone, HttpServletRequest request) {
+        CreatorApplicationSeed seed = lockCreatorApplication(id);
+        if (!"PENDING".equals(seed.status())) {
+            throw new IllegalArgumentException("创作者申请已审核");
+        }
+        int reviewed = jdbcTemplate.update("""
+                update public.creator_application
+                set status = 'REJECTED',
+                    reviewed_by = ?,
+                    review_note = ?,
+                    reviewed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                where id = ? and status = 'PENDING'
+                """, actorPhone, limit(nullIfBlank(reviewNote), 500), id);
+        requireUpdated(reviewed, "创作者申请已审核");
+        auditService.record(actorPhone, "REJECT_CREATOR_APPLICATION", "creator_application", id,
+                "userId=%d; wechatId=%s".formatted(seed.userId(), seed.wechatId()), request);
+        return creatorApplication(id);
     }
 
     public PageResult<CreatorEarningRow> creatorEarnings(Long creatorUserId, String status, String keyword, int page, int size) {
@@ -2499,6 +2592,24 @@ public class AdminDataService {
         );
     }
 
+    private CreatorApplicationRow mapCreatorApplicationRow(ResultSet rs) throws SQLException {
+        return new CreatorApplicationRow(
+                rs.getLong("id"),
+                rs.getLong("user_id"),
+                rs.getString("user_phone"),
+                rs.getString("user_nickname"),
+                rs.getBoolean("ai_treasure_engineer"),
+                rs.getString("wechat_id"),
+                rs.getString("reason"),
+                rs.getString("status"),
+                rs.getString("reviewed_by"),
+                rs.getString("review_note"),
+                rs.getObject("reviewed_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
     private CreatorPayoutRow mapCreatorPayoutRow(ResultSet rs) throws SQLException {
         return new CreatorPayoutRow(
                 rs.getLong("id"),
@@ -2870,6 +2981,25 @@ public class AdminDataService {
                 values (1, 2000, 270, 100, CURRENT_TIMESTAMP)
                 on conflict (id) do nothing
                 """);
+    }
+
+    private CreatorApplicationSeed lockCreatorApplication(long id) {
+        return jdbcTemplate.query("""
+                select id, user_id, wechat_id, status
+                from public.creator_application
+                where id = ?
+                for update
+                """, rs -> {
+            if (!rs.next()) {
+                throw new IllegalArgumentException("创作者申请不存在");
+            }
+            return new CreatorApplicationSeed(
+                    rs.getLong("id"),
+                    rs.getLong("user_id"),
+                    rs.getString("wechat_id"),
+                    rs.getString("status")
+            );
+        }, id);
     }
 
     private String maskAlipay(String account) {
@@ -3501,6 +3631,23 @@ public class AdminDataService {
         public String creatorSharePercent() { return "%.2f".formatted(creatorShareBps / 100.0); }
     }
 
+    public record CreatorApplicationRow(
+            long id,
+            long userId,
+            String userPhone,
+            String userNickname,
+            boolean aiTreasureEngineer,
+            String wechatId,
+            String reason,
+            String status,
+            String reviewedBy,
+            String reviewNote,
+            LocalDateTime reviewedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
     public record CreatorPayableRow(
             long creatorUserId,
             String creatorPhone,
@@ -3653,6 +3800,14 @@ public class AdminDataService {
         long unpaidCentiCents() {
             return Math.max(0L, totalCentiCents - paidCentiCents);
         }
+    }
+
+    private record CreatorApplicationSeed(
+            long id,
+            long userId,
+            String wechatId,
+            String status
+    ) {
     }
 
     private static String formatCents(long cents) {

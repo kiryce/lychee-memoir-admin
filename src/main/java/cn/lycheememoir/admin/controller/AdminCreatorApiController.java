@@ -99,6 +99,51 @@ public class AdminCreatorApiController {
         return dataService.creatorPayouts(firstNonNull(creatorUserId, creatorUserIdSnake), page, size);
     }
 
+    @GetMapping("/creator-applications")
+    public PageResult<AdminDataService.CreatorApplicationRow> creatorApplications(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "userId") Long userId,
+            @RequestParam(required = false, name = "user_id") Long userIdSnake,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return dataService.creatorApplications(status, firstNonNull(userId, userIdSnake), keyword, page, size);
+    }
+
+    @GetMapping("/creator-applications/{id}")
+    public AdminDataService.CreatorApplicationRow creatorApplication(@PathVariable long id) {
+        return dataService.creatorApplication(id);
+    }
+
+    @PostMapping("/creator-applications/{id}/approve")
+    public AdminDataService.CreatorApplicationRow approveCreatorApplication(
+            @PathVariable long id,
+            @RequestBody(required = false) CreatorApplicationReviewRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        return dataService.approveCreatorApplication(
+                id,
+                body == null ? null : body.reviewNote(),
+                adminPhone(principal),
+                request);
+    }
+
+    @PostMapping("/creator-applications/{id}/reject")
+    public AdminDataService.CreatorApplicationRow rejectCreatorApplication(
+            @PathVariable long id,
+            @RequestBody(required = false) CreatorApplicationReviewRequest body,
+            Principal principal,
+            HttpServletRequest request
+    ) {
+        return dataService.rejectCreatorApplication(
+                id,
+                body == null ? null : body.reviewNote(),
+                adminPhone(principal),
+                request);
+    }
+
     private String adminPhone(Principal principal) {
         return principal == null ? null : principal.getName();
     }
@@ -126,5 +171,8 @@ public class AdminCreatorApiController {
             String externalTradeNo,
             String note
     ) {
+    }
+
+    public record CreatorApplicationReviewRequest(String reviewNote) {
     }
 }
