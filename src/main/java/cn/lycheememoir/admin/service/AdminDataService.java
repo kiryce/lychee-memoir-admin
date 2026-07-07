@@ -1,5 +1,6 @@
 package cn.lycheememoir.admin.service;
 
+import cn.lycheememoir.admin.config.AdminProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -58,15 +59,21 @@ public class AdminDataService {
     private final JdbcTemplate jdbcTemplate;
     private final AdminAuditService auditService;
     private final ObjectMapper objectMapper;
+    private final String aiToolRenderUrlTemplate;
 
     public AdminDataService(
             JdbcTemplate jdbcTemplate,
             AdminAuditService auditService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            AdminProperties properties
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
+        AdminProperties.AiTool aiTool = properties == null ? null : properties.aiTool();
+        this.aiToolRenderUrlTemplate = aiTool == null
+                ? "https://{toolId}.apps.aha-idea.com/"
+                : aiTool.resolvedRenderUrlTemplate();
     }
 
     public Dashboard dashboard() {
@@ -2530,6 +2537,7 @@ public class AdminDataService {
                 rs.getString("ai_tool_category"),
                 rs.getString("ai_tool_cover_url"),
                 rs.getString("ai_tool_active_version_id"),
+                aiToolRenderUrl(rs.getString("ai_tool_id")),
                 readJsonStringList(rs.getString("images")),
                 rs.getBoolean("featured"),
                 rs.getInt("featured_sort_order"),
@@ -2972,6 +2980,7 @@ public class AdminDataService {
                 rs.getString("ai_tool_id"),
                 rs.getString("ai_tool_title"),
                 rs.getString("ai_tool_category"),
+                aiToolRenderUrl(rs.getString("ai_tool_id")),
                 rs.getString("source_type"),
                 rs.getString("status"),
                 rs.getString("title"),
@@ -3001,6 +3010,7 @@ public class AdminDataService {
                 rs.getString("content_type"),
                 rs.getString("ai_tool_id"),
                 rs.getString("ai_tool_title"),
+                aiToolRenderUrl(rs.getString("ai_tool_id")),
                 rs.getString("award_type"),
                 rs.getObject("award_rank", Integer.class),
                 rs.getString("award_title"),
@@ -3015,6 +3025,12 @@ public class AdminDataService {
         );
     }
 
+    private String aiToolRenderUrl(String aiToolId) {
+        if (aiToolId == null || aiToolId.isBlank()) {
+            return null;
+        }
+        return aiToolRenderUrlTemplate.replace("{toolId}", aiToolId.trim());
+    }
 
     private void requireUpdated(int updated, String message) {
         if (updated <= 0) {
@@ -3412,6 +3428,7 @@ public class AdminDataService {
             String aiToolId,
             String aiToolTitle,
             String aiToolCategory,
+            String renderUrl,
             String sourceType,
             String status,
             String title,
@@ -3427,9 +3444,6 @@ public class AdminDataService {
             LocalDateTime createdAt,
             LocalDateTime updatedAt
     ) {
-        public String renderUrl() {
-            return aiToolId == null || aiToolId.isBlank() ? null : "/api/ai-tools/" + aiToolId + "/render";
-        }
     }
 
     public record ActivityAwardRow(
@@ -3443,6 +3457,7 @@ public class AdminDataService {
             String contentType,
             String aiToolId,
             String aiToolTitle,
+            String renderUrl,
             String awardType,
             Integer awardRank,
             String awardTitle,
@@ -3455,9 +3470,6 @@ public class AdminDataService {
             LocalDateTime createdAt,
             LocalDateTime updatedAt
     ) {
-        public String renderUrl() {
-            return aiToolId == null || aiToolId.isBlank() ? null : "/api/ai-tools/" + aiToolId + "/render";
-        }
     }
 
     public record ActivityAwardsData(
@@ -3533,6 +3545,7 @@ public class AdminDataService {
             String aiToolCategory,
             String aiToolCoverUrl,
             String aiToolActiveVersionId,
+            String aiToolRenderUrl,
             List<String> images,
             boolean featured,
             int featuredSortOrder,
@@ -3556,14 +3569,11 @@ public class AdminDataService {
             return new PostDetail(
                     id, contentType, body, plainBody, status, category,
                     rejectReason, aiToolId, aiToolTitle, aiToolDescription, aiToolCategory, aiToolCoverUrl, aiToolActiveVersionId,
+                    aiToolRenderUrl,
                     images, featured, featuredSortOrder, featuredAt, reviewRequired, riskFlags,
                     externalScripts, externalStylesheets, externalAssets, records, authorId, authorPhone, authorNickname, avatarUrl,
                     likeCount, commentCount, createdAt, updatedAt
             );
-        }
-
-        public String aiToolRenderUrl() {
-            return aiToolId == null || aiToolId.isBlank() ? null : "/api/ai-tools/" + aiToolId + "/render";
         }
     }
 

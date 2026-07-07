@@ -66,3 +66,5 @@ admin:
     viewport-width: ${ADMIN_HTML_COVER_VIEWPORT_WIDTH:1200}
     viewport-height: ${ADMIN_HTML_COVER_VIEWPORT_HEIGHT:900}
     wait-after-load-millis: ${ADMIN_HTML_COVER_WAIT_AFTER_LOAD_MILLIS:1500}
+  ai-tool:
+    render-url-template: ${AI_TOOL_RENDER_URL_TEMPLATE:https://{toolId}.apps.aha-idea.com/}

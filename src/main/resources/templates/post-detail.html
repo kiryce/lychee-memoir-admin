@@ -110,7 +110,7 @@
       <div class="card">
         <h2>内容预览</h2>
         <div th:if="${post.contentType == 'AI_TOOL'}">
-          <iframe class="preview-frame" th:if="${post.aiToolRenderUrl()}" th:src="${post.aiToolRenderUrl()}" sandbox="allow-scripts allow-popups allow-forms"></iframe>
+          <iframe class="preview-frame" th:if="${post.aiToolRenderUrl()}" th:src="${post.aiToolRenderUrl()}" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>
           <p th:if="${post.aiToolRenderUrl()}"><a class="button secondary" th:href="${post.aiToolRenderUrl()}" target="_blank" rel="noreferrer">新页面查看 AI 工具</a></p>
           <div th:unless="${post.aiToolRenderUrl()}" class="muted">这个 AI 工具还没有可用的发布入口。</div>
         </div>

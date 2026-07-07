@@ -9,7 +9,8 @@ public record AdminProperties(
         Auth auth,
         Sms sms,
         Storage storage,
-        HtmlCover htmlCover
+        HtmlCover htmlCover,
+        AiTool aiTool
 ) {
     public record Auth(
             String username,
@@ -133,6 +134,17 @@ public record AdminProperties(
 
         private static String blankToDefault(String value, String defaultValue) {
             return value == null || value.isBlank() ? defaultValue : value.trim();
+        }
+    }
+
+    public record AiTool(
+            String renderUrlTemplate
+    ) {
+        public String resolvedRenderUrlTemplate() {
+            String value = renderUrlTemplate == null || renderUrlTemplate.isBlank()
+                    ? "https://{toolId}.apps.aha-idea.com/"
+                    : renderUrlTemplate.trim();
+            return value.contains("{toolId}") ? value : "https://{toolId}.apps.aha-idea.com/";
         }
     }
 

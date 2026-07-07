@@ -28,4 +28,12 @@ class AdminPropertiesTests {
                 "https://oss-pai-849rcfbcj3zvcshyw1-cn-shanghai.oss-cn-shanghai.aliyuncs.com"
         );
     }
+
+    @Test
+    void aiToolRenderUrlTemplateFallsBackWhenMissingPlaceholder() {
+        assertThat(new AdminProperties.AiTool("https://apps.aha-idea.com/").resolvedRenderUrlTemplate())
+                .isEqualTo("https://{toolId}.apps.aha-idea.com/");
+        assertThat(new AdminProperties.AiTool("/api/ai-tools/{toolId}/render").resolvedRenderUrlTemplate())
+                .isEqualTo("/api/ai-tools/{toolId}/render");
+    }
 }
