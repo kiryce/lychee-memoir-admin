@@ -4,6 +4,7 @@ import cn.lycheememoir.admin.service.AdminDataService;
 import cn.lycheememoir.admin.service.AdminOssStorageService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.security.Principal;
+import java.time.LocalDate;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -886,12 +887,17 @@ public class AdminPageController {
             @RequestParam(defaultValue = "20") int size,
             Model model
     ) {
+        LocalDate today = LocalDate.now();
         model.addAttribute("pageTitle", "商业闭环分析");
         model.addAttribute("analytics", dataService.behaviorAnalytics(from, to, eventName, keyword, page, size));
         model.addAttribute("from", from);
         model.addAttribute("to", to);
         model.addAttribute("eventName", eventName);
         model.addAttribute("keyword", keyword);
+        model.addAttribute("quickTo", today.toString());
+        model.addAttribute("quickFrom7", today.minusDays(6).toString());
+        model.addAttribute("quickFrom14", today.minusDays(13).toString());
+        model.addAttribute("quickFrom30", today.minusDays(29).toString());
         return "analytics";
     }
 

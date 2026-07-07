@@ -107,7 +107,8 @@
             <span th:text="${'¥' + earning.profitYuan()}"></span>
           </td>
           <td>
-            <strong th:text="${'¥' + earning.creatorAmountYuan()}">¥0.00</strong>
+            <strong th:text="${'¥' + earning.creatorAmountPreciseYuan()}">¥0</strong>
+            <div class="muted">整分 <span th:text="${'¥' + earning.creatorAmountYuan()}"></span></div>
             <div class="muted"><span th:text="${earning.creatorSharePercent()}"></span>%</div>
           </td>
           <td>

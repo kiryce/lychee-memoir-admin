@@ -3,6 +3,7 @@ package cn.lycheememoir.admin.service;
 import jakarta.servlet.http.HttpServletRequest;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -1373,6 +1374,7 @@ public class AdminDataService {
                        e.tool_public_id, e.tool_title_snapshot, e.ai_usage_ledger_id,
                        e.gross_lychee_amount, e.gross_revenue_cents, e.platform_cost_cents,
                        e.profit_cents, e.creator_share_bps, e.creator_amount_cents,
+                       coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100) as creator_amount_centi_cents,
                        e.status, e.payout_id, e.earned_at
                 """;
         return queryPage(select, parts, "order by e.earned_at desc, e.id desc", page, size, this::mapCreatorEarningRow);
@@ -1952,12 +1954,18 @@ public class AdminDataService {
         }
         LocalDateTime effectiveFrom = fromDate;
         LocalDateTime effectiveTo = toDate;
+        BehaviorSummary summary = behaviorSummary(effectiveFrom, effectiveTo);
+        List<ConversionMetric> funnel = conversionFunnel(effectiveFrom, effectiveTo);
         return new BehaviorAnalytics(
-                behaviorSummary(effectiveFrom, effectiveTo),
-                conversionFunnel(effectiveFrom, effectiveTo),
+                summary,
+                commercialInsights(summary, funnel),
+                funnel,
                 retentionSummary(effectiveFrom, effectiveTo),
                 behaviorTrend(effectiveFrom, effectiveTo),
+                eventBreakdown(effectiveFrom, effectiveTo),
+                sourceBreakdown(effectiveFrom, effectiveTo),
                 topBehaviorObjects(effectiveFrom, effectiveTo),
+                toolDiagnostics(effectiveFrom, effectiveTo),
                 behaviorEvents(eventName, keyword, effectiveFrom, effectiveTo, page, size)
         );
     }
@@ -2023,6 +2031,33 @@ public class AdminDataService {
                 new ConversionMetric("支付按钮 -> 创建订单", counts.paymentClicks(), counts.paymentOrders()),
                 new ConversionMetric("创建订单 -> 支付成功", counts.paymentOrders(), counts.paymentSuccess())
         );
+    }
+
+    private List<CommercialInsightMetric> commercialInsights(BehaviorSummary summary, List<ConversionMetric> funnel) {
+        ConversionMetric exposureToClick = metricByName(funnel, "工具曝光 -> 点击");
+        ConversionMetric detailToRun = metricByName(funnel, "详情查看 -> 点击运行");
+        ConversionMetric runToSuccess = metricByName(funnel, "点击运行 -> 运行成功");
+        ConversionMetric orderToPaid = metricByName(funnel, "创建订单 -> 支付成功");
+        return List.of(
+                new CommercialInsightMetric("工具点击率", exposureToClick.rateText(), "%s / %s".formatted(exposureToClick.convertedCount(), exposureToClick.baseCount()), "吸引"),
+                new CommercialInsightMetric("详情运行率", detailToRun.rateText(), "%s / %s".formatted(detailToRun.convertedCount(), detailToRun.baseCount()), "意愿"),
+                new CommercialInsightMetric("运行成功率", runToSuccess.rateText(), "%s / %s".formatted(runToSuccess.convertedCount(), runToSuccess.baseCount()), "体验"),
+                new CommercialInsightMetric("支付成功率", orderToPaid.rateText(), "%s / %s".formatted(orderToPaid.convertedCount(), orderToPaid.baseCount()), "收入"),
+                new CommercialInsightMetric("AI 用户付费率", rate(summary.paidUsers(), summary.aiUsers()), "%s 付费 / %s AI 用户".formatted(summary.paidUsers(), summary.aiUsers()), "变现"),
+                new CommercialInsightMetric("人均 AI 运行", "%.2f 次".formatted(safeRatio(summary.aiRuns(), summary.aiUsers())), "%s 次运行 / %s AI 用户".formatted(summary.aiRuns(), summary.aiUsers()), "复用"),
+                new CommercialInsightMetric("人均消耗灵感", "%.2f".formatted(safeRatio(summary.lycheeConsumed(), summary.aiUsers())), "%s 灵感 / %s AI 用户".formatted(summary.lycheeConsumed(), summary.aiUsers()), "消耗"),
+                new CommercialInsightMetric("付费客单价", "¥" + formatCents(safeDivideCents(summary.revenueCents(), summary.paidUsers())), "%s 付费用户".formatted(summary.paidUsers()), "收入")
+        );
+    }
+
+    private ConversionMetric metricByName(List<ConversionMetric> metrics, String name) {
+        if (metrics == null) {
+            return new ConversionMetric(name, 0, 0);
+        }
+        return metrics.stream()
+                .filter(metric -> name.equals(metric.name()))
+                .findFirst()
+                .orElse(new ConversionMetric(name, 0, 0));
     }
 
     private RetentionSummary retentionSummary(LocalDateTime from, LocalDateTime to) {
@@ -2123,6 +2158,80 @@ public class AdminDataService {
                 rs.getString("object_title"),
                 rs.getLong("exposures"),
                 rs.getLong("clicks"),
+                rs.getLong("runs"),
+                rs.getLong("lychee_consumed")
+        ), parts.args.toArray());
+    }
+
+    private List<EventBreakdownRow> eventBreakdown(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        return jdbcTemplate.query("""
+                select event_name,
+                       max(event_category) as event_category,
+                       count(*) as events,
+                       count(distinct coalesce(user_id::text, anonymous_id, session_id)) as visitors,
+                       coalesce(sum(amount_lychee), 0) as lychee_consumed,
+                       coalesce(sum(amount_cents), 0) as revenue_cents
+                """ + parts.fromWhere + """
+                group by event_name
+                order by events desc
+                limit 14
+                """, (rs, rowNum) -> new EventBreakdownRow(
+                rs.getString("event_name"),
+                rs.getString("event_category"),
+                rs.getLong("events"),
+                rs.getLong("visitors"),
+                rs.getLong("lychee_consumed"),
+                rs.getLong("revenue_cents")
+        ), parts.args.toArray());
+    }
+
+    private List<SourceBreakdownRow> sourceBreakdown(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        return jdbcTemplate.query("""
+                select coalesce(nullif(source, ''), nullif(utm_source, ''), nullif(page_key, ''), '未知来源') as source_name,
+                       count(*) as events,
+                       count(distinct coalesce(user_id::text, anonymous_id, session_id)) as visitors,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as ai_runs,
+                       count(*) filter (where event_name = 'PAYMENT_SUCCESS') as paid_orders,
+                       coalesce(sum(amount_cents) filter (where event_name = 'PAYMENT_SUCCESS'), 0) as revenue_cents
+                """ + parts.fromWhere + """
+                group by 1
+                order by visitors desc, events desc
+                limit 12
+                """, (rs, rowNum) -> new SourceBreakdownRow(
+                rs.getString("source_name"),
+                rs.getLong("events"),
+                rs.getLong("visitors"),
+                rs.getLong("ai_runs"),
+                rs.getLong("paid_orders"),
+                rs.getLong("revenue_cents")
+        ), parts.args.toArray());
+    }
+
+    private List<ToolDiagnosticRow> toolDiagnostics(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        parts.add("and object_type = 'AI_TOOL' and object_id is not null");
+        return jdbcTemplate.query("""
+                select object_id,
+                       max(object_title_snapshot) as object_title,
+                       count(*) filter (where event_name = 'AI_TOOL_CARD_EXPOSED') as exposures,
+                       count(*) filter (where event_name in ('AI_TOOL_CARD_CLICKED', 'AI_TOOL_DETAIL_VIEW')) as clicks,
+                       count(*) filter (where event_name = 'AI_TOOL_DETAIL_VIEW') as detail_views,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_CLICKED') as run_clicks,
+                       count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as runs,
+                       coalesce(sum(amount_lychee) filter (where event_name = 'LYCHEE_CONSUMED'), 0) as lychee_consumed
+                """ + parts.fromWhere + """
+                group by object_id
+                order by exposures desc, clicks desc, runs desc
+                limit 24
+                """, (rs, rowNum) -> new ToolDiagnosticRow(
+                rs.getString("object_id"),
+                rs.getString("object_title"),
+                rs.getLong("exposures"),
+                rs.getLong("clicks"),
+                rs.getLong("detail_views"),
+                rs.getLong("run_clicks"),
                 rs.getLong("runs"),
                 rs.getLong("lychee_consumed")
         ), parts.args.toArray());
@@ -2708,6 +2817,7 @@ public class AdminDataService {
                 rs.getInt("profit_cents"),
                 rs.getInt("creator_share_bps"),
                 rs.getInt("creator_amount_cents"),
+                rs.getLong("creator_amount_centi_cents"),
                 rs.getString("status"),
                 rs.getObject("payout_id", Long.class),
                 rs.getObject("earned_at", LocalDateTime.class)
@@ -3190,17 +3300,27 @@ public class AdminDataService {
         private final List<Object> args = new ArrayList<>();
 
         private SqlParts(String fromWhere) {
-            this.fromWhere = fromWhere;
+            this.fromWhere = withTrailingLineBreak(fromWhere);
         }
 
         private SqlParts(String fromWhere, Object... values) {
-            this.fromWhere = fromWhere;
+            this.fromWhere = withTrailingLineBreak(fromWhere);
             args.addAll(List.of(values));
         }
 
         private void add(String sql, Object... values) {
-            fromWhere = fromWhere + "\n" + sql;
+            fromWhere = withTrailingLineBreak(fromWhere) + withTrailingLineBreak(sql);
             args.addAll(List.of(values));
+        }
+
+        private static String withTrailingLineBreak(String sql) {
+            if (sql == null || sql.isEmpty()) {
+                return "\n";
+            }
+            if (sql.endsWith("\n") || sql.endsWith("\r")) {
+                return sql;
+            }
+            return sql + "\n";
         }
     }
 
@@ -3599,12 +3719,28 @@ public class AdminDataService {
 
     public record BehaviorAnalytics(
             BehaviorSummary summary,
+            List<CommercialInsightMetric> insights,
             List<ConversionMetric> funnel,
             RetentionSummary retention,
             List<BehaviorTrendRow> trend,
+            List<EventBreakdownRow> eventBreakdown,
+            List<SourceBreakdownRow> sourceBreakdown,
             List<TopBehaviorObjectRow> topObjects,
+            List<ToolDiagnosticRow> toolDiagnostics,
             PageResult<BehaviorEventRow> events
     ) {
+        public String visitorTrendPoints() { return trendPoints(trend, "visitors"); }
+        public String aiRunTrendPoints() { return trendPoints(trend, "aiRuns"); }
+        public String revenueTrendPoints() { return trendPoints(trend, "revenue"); }
+        public long maxTrendVisitors() { return trendMax(trend, "visitors"); }
+        public long maxTrendAiRuns() { return trendMax(trend, "aiRuns"); }
+        public long maxTrendRevenueCents() { return trendMax(trend, "revenue"); }
+        public String maxTrendRevenueYuan() { return formatCents(maxTrendRevenueCents()); }
+        public long maxEventCount() { return AdminDataService.maxEventCount(eventBreakdown); }
+        public long maxSourceVisitors() { return AdminDataService.maxSourceVisitors(sourceBreakdown); }
+        public long maxToolExposure() { return AdminDataService.maxToolExposure(topObjects); }
+        public long maxToolRuns() { return AdminDataService.maxToolRuns(topObjects); }
+        public long maxToolLychee() { return AdminDataService.maxToolLychee(topObjects); }
     }
 
     public record BehaviorSummary(
@@ -3627,12 +3763,24 @@ public class AdminDataService {
             long baseCount,
             long convertedCount
     ) {
+        public double rateValue() {
+            return percent(convertedCount, baseCount);
+        }
         public String rateText() {
             if (baseCount <= 0) {
                 return "0.00%";
             }
-            return "%.2f%%".formatted(convertedCount * 100.0 / baseCount);
+            return "%.2f%%".formatted(rateValue());
         }
+        public String widthStyle() { return AdminDataService.widthStyle(rateValue(), 100); }
+    }
+
+    public record CommercialInsightMetric(
+            String name,
+            String value,
+            String description,
+            String tag
+    ) {
     }
 
     public record RetentionSummary(
@@ -3659,6 +3807,30 @@ public class AdminDataService {
         public String revenueYuan() { return formatCents(revenueCents); }
     }
 
+    public record EventBreakdownRow(
+            String eventName,
+            String eventCategory,
+            long events,
+            long visitors,
+            long lycheeConsumed,
+            long revenueCents
+    ) {
+        public String widthStyle(long max) { return AdminDataService.widthStyle(events, max); }
+        public String revenueYuan() { return formatCents(revenueCents); }
+    }
+
+    public record SourceBreakdownRow(
+            String sourceName,
+            long events,
+            long visitors,
+            long aiRuns,
+            long paidOrders,
+            long revenueCents
+    ) {
+        public String widthStyle(long max) { return AdminDataService.widthStyle(visitors, max); }
+        public String revenueYuan() { return formatCents(revenueCents); }
+    }
+
     public record TopBehaviorObjectRow(
             String objectId,
             String objectTitle,
@@ -3669,6 +3841,39 @@ public class AdminDataService {
     ) {
         public String clickRateText() { return rate(clicks, exposures); }
         public String runRateText() { return rate(runs, clicks); }
+        public String exposureWidthStyle(long max) { return widthStyle(exposures, max); }
+        public String runWidthStyle(long max) { return widthStyle(runs, max); }
+        public String lycheeWidthStyle(long max) { return widthStyle(lycheeConsumed, max); }
+    }
+
+    public record ToolDiagnosticRow(
+            String objectId,
+            String objectTitle,
+            long exposures,
+            long clicks,
+            long detailViews,
+            long runClicks,
+            long runs,
+            long lycheeConsumed
+    ) {
+        public String clickRateText() { return rate(clicks, exposures); }
+        public String runRateText() { return rate(runs, clicks); }
+        public String successRateText() { return rate(runs, runClicks); }
+        public String diagnosis() {
+            if (exposures >= 20 && percent(clicks, exposures) < 8.0) {
+                return "高曝光低点击";
+            }
+            if (clicks >= 8 && percent(runs, clicks) < 25.0) {
+                return "高点击低运行";
+            }
+            if (runs >= 5 && lycheeConsumed >= 100) {
+                return "高使用高消耗";
+            }
+            if (runClicks >= 5 && percent(runs, runClicks) < 60.0) {
+                return "运行成功偏低";
+            }
+            return "稳定观察";
+        }
     }
 
     public record BehaviorEventRow(
@@ -3784,6 +3989,7 @@ public class AdminDataService {
             int profitCents,
             int creatorShareBps,
             int creatorAmountCents,
+            long creatorAmountCentiCents,
             String status,
             Long payoutId,
             LocalDateTime earnedAt
@@ -3792,6 +3998,7 @@ public class AdminDataService {
         public String platformCostYuan() { return formatCents(platformCostCents); }
         public String profitYuan() { return formatCents(profitCents); }
         public String creatorAmountYuan() { return formatCents(creatorAmountCents); }
+        public String creatorAmountPreciseYuan() { return formatCentiCents(creatorAmountCentiCents); }
         public String creatorSharePercent() { return "%.2f".formatted(creatorShareBps / 100.0); }
     }
 
@@ -4009,10 +4216,147 @@ public class AdminDataService {
         return "%.2f".formatted(cents / 100.0);
     }
 
+    private static String formatCentiCents(long centiCents) {
+        return BigDecimal.valueOf(centiCents, 4)
+                .stripTrailingZeros()
+                .toPlainString();
+    }
+
     private static String rate(long numerator, long denominator) {
         if (denominator <= 0) {
             return "0.00%";
         }
-        return "%.2f%%".formatted(numerator * 100.0 / denominator);
+        return "%.2f%%".formatted(percent(numerator, denominator));
+    }
+
+    private static double percent(long numerator, long denominator) {
+        if (denominator <= 0) {
+            return 0.0;
+        }
+        return numerator * 100.0 / denominator;
+    }
+
+    private static double safeRatio(long numerator, long denominator) {
+        if (denominator <= 0) {
+            return 0.0;
+        }
+        return numerator * 1.0 / denominator;
+    }
+
+    private static long safeDivideCents(long cents, long denominator) {
+        if (denominator <= 0) {
+            return 0L;
+        }
+        return Math.round(cents * 1.0 / denominator);
+    }
+
+    private static String widthStyle(long value, long max) {
+        if (max <= 0) {
+            return "width: 0%";
+        }
+        return widthStyle(value, max * 1.0);
+    }
+
+    private static String widthStyle(double value, double max) {
+        if (max <= 0) {
+            return "width: 0%";
+        }
+        double width = Math.max(0.0, Math.min(100.0, value * 100.0 / max));
+        return "width: %.2f%%".formatted(width);
+    }
+
+    private static long trendMax(List<BehaviorTrendRow> rows, String metric) {
+        if (rows == null || rows.isEmpty()) {
+            return 0L;
+        }
+        long max = 0L;
+        for (BehaviorTrendRow row : rows) {
+            max = Math.max(max, trendValue(row, metric));
+        }
+        return max;
+    }
+
+    private static String trendPoints(List<BehaviorTrendRow> rows, String metric) {
+        if (rows == null || rows.isEmpty()) {
+            return "0,92 100,92";
+        }
+        long max = trendMax(rows, metric);
+        if (max <= 0) {
+            return "0,92 100,92";
+        }
+        int size = rows.size();
+        StringBuilder points = new StringBuilder();
+        for (int i = 0; i < size; i++) {
+            BehaviorTrendRow row = rows.get(size - 1 - i);
+            double x = size == 1 ? 50.0 : i * 100.0 / (size - 1);
+            double y = 92.0 - (trendValue(row, metric) * 84.0 / max);
+            if (!points.isEmpty()) {
+                points.append(' ');
+            }
+            points.append(String.format(Locale.ROOT, "%.2f,%.2f", x, y));
+        }
+        return points.toString();
+    }
+
+    private static long trendValue(BehaviorTrendRow row, String metric) {
+        if (row == null) {
+            return 0L;
+        }
+        return switch (metric) {
+            case "visitors" -> row.visitors();
+            case "aiRuns" -> row.aiRuns();
+            case "revenue" -> row.revenueCents();
+            default -> 0L;
+        };
+    }
+
+    private static long maxEventCount(List<EventBreakdownRow> rows) {
+        long max = 0L;
+        if (rows != null) {
+            for (EventBreakdownRow row : rows) {
+                max = Math.max(max, row.events());
+            }
+        }
+        return max;
+    }
+
+    private static long maxSourceVisitors(List<SourceBreakdownRow> rows) {
+        long max = 0L;
+        if (rows != null) {
+            for (SourceBreakdownRow row : rows) {
+                max = Math.max(max, row.visitors());
+            }
+        }
+        return max;
+    }
+
+    private static long maxToolExposure(List<TopBehaviorObjectRow> rows) {
+        long max = 0L;
+        if (rows != null) {
+            for (TopBehaviorObjectRow row : rows) {
+                max = Math.max(max, row.exposures());
+            }
+        }
+        return max;
+    }
+
+    private static long maxToolRuns(List<TopBehaviorObjectRow> rows) {
+        long max = 0L;
+        if (rows != null) {
+            for (TopBehaviorObjectRow row : rows) {
+                max = Math.max(max, row.runs());
+            }
+        }
+        return max;
+    }
+
+    private static long maxToolLychee(List<TopBehaviorObjectRow> rows) {
+        long max = 0L;
+        if (rows != null) {
+            for (TopBehaviorObjectRow row : rows) {
+                max = Math.max(max, row.lycheeConsumed());
+            }
+        }
+        return max;
     }
 }
