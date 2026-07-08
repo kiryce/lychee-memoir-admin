@@ -3307,8 +3307,148 @@ public class AdminDataService {
         return value.substring(0, 2) + "****" + value.substring(value.length() - 2);
     }
 
+    public PageResult<ToolDataSpaceRow> toolDataSpaces(String scope, String status, String keyword, int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        SqlParts parts = new SqlParts("""
+                FROM public.tool_data_base b
+                LEFT JOIN public.ai_tool_publication p ON p.public_id = b.tool_public_id
+                LEFT JOIN public.ai_workspace_project w ON w.public_id = b.workspace_public_id
+                WHERE 1=1
+                """);
+        if (hasText(scope)) {
+            parts.add("AND b.scope = ?", scope.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(status)) {
+            parts.add("AND b.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("AND (b.workspace_public_id ILIKE ? OR b.tool_public_id ILIKE ? OR p.title ILIKE ? OR w.title ILIKE ?)",
+                    like, like, like, like);
+        }
+        long total = jdbcTemplate.queryForObject("SELECT COUNT(*) " + parts.fromWhere, Long.class, parts.args.toArray());
+        List<Object> args = new ArrayList<>(parts.args);
+        args.add(safeSize);
+        args.add((long) safePage * safeSize);
+        List<ToolDataSpaceRow> rows = jdbcTemplate.query("""
+                SELECT b.id, b.scope, b.owner_user_id, b.workspace_public_id, b.tool_public_id, b.status,
+                       COALESCE(p.title, w.title, '') AS title,
+                       COUNT(DISTINCT t.id) FILTER (WHERE t.status = 'ACTIVE') AS table_count,
+                       COUNT(DISTINCT r.id) FILTER (WHERE r.status = 'ACTIVE') AS record_count,
+                       b.created_at, b.updated_at
+                """ + parts.fromWhere + """
+                GROUP BY b.id, p.title, w.title
+                ORDER BY b.updated_at DESC, b.id DESC
+                LIMIT ? OFFSET ?
+                """, (rs, rowNum) -> new ToolDataSpaceRow(
+                        rs.getLong("id"),
+                        rs.getString("scope"),
+                        rs.getLong("owner_user_id"),
+                        rs.getString("workspace_public_id"),
+                        rs.getString("tool_public_id"),
+                        rs.getString("title"),
+                        rs.getString("status"),
+                        rs.getLong("table_count"),
+                        rs.getLong("record_count"),
+                        toLocalDateTime(rs.getTimestamp("created_at")),
+                        toLocalDateTime(rs.getTimestamp("updated_at"))
+                ), args.toArray());
+        return PageResult.of(rows, safePage, safeSize, total);
+    }
+
+    public ToolDataSpaceDetail toolDataSpace(long baseId) {
+        ToolDataSpaceRow space = jdbcTemplate.queryForObject("""
+                SELECT b.id, b.scope, b.owner_user_id, b.workspace_public_id, b.tool_public_id, b.status,
+                       COALESCE(p.title, w.title, '') AS title,
+                       COUNT(DISTINCT t.id) FILTER (WHERE t.status = 'ACTIVE') AS table_count,
+                       COUNT(DISTINCT r.id) FILTER (WHERE r.status = 'ACTIVE') AS record_count,
+                       b.created_at, b.updated_at
+                FROM public.tool_data_base b
+                LEFT JOIN public.ai_tool_publication p ON p.public_id = b.tool_public_id
+                LEFT JOIN public.ai_workspace_project w ON w.public_id = b.workspace_public_id
+                LEFT JOIN public.tool_data_table t ON t.base_id = b.id
+                LEFT JOIN public.tool_data_record r ON r.table_id = t.id
+                WHERE b.id = ?
+                GROUP BY b.id, p.title, w.title
+                """, (rs, rowNum) -> new ToolDataSpaceRow(
+                        rs.getLong("id"),
+                        rs.getString("scope"),
+                        rs.getLong("owner_user_id"),
+                        rs.getString("workspace_public_id"),
+                        rs.getString("tool_public_id"),
+                        rs.getString("title"),
+                        rs.getString("status"),
+                        rs.getLong("table_count"),
+                        rs.getLong("record_count"),
+                        toLocalDateTime(rs.getTimestamp("created_at")),
+                        toLocalDateTime(rs.getTimestamp("updated_at"))
+                ), baseId);
+        List<ToolDataTableRow> tables = jdbcTemplate.query("""
+                SELECT t.id, t.table_key, t.name, t.access, t.status,
+                       COUNT(r.id) FILTER (WHERE r.status = 'ACTIVE') AS record_count,
+                       t.created_at, t.updated_at
+                FROM public.tool_data_table t
+                LEFT JOIN public.tool_data_record r ON r.table_id = t.id
+                WHERE t.base_id = ?
+                GROUP BY t.id
+                ORDER BY t.id ASC
+                """, (rs, rowNum) -> new ToolDataTableRow(
+                        rs.getLong("id"),
+                        rs.getString("table_key"),
+                        rs.getString("name"),
+                        rs.getString("access"),
+                        rs.getString("status"),
+                        rs.getLong("record_count"),
+                        toLocalDateTime(rs.getTimestamp("created_at")),
+                        toLocalDateTime(rs.getTimestamp("updated_at"))
+                ), baseId);
+        return new ToolDataSpaceDetail(space, tables);
+    }
+
+    @Transactional
+    public ToolDataSpaceRow updateToolDataSpaceStatus(long baseId, boolean enabled, String actorPhone, HttpServletRequest request) {
+        String status = enabled ? "ACTIVE" : "DISABLED";
+        jdbcTemplate.update("UPDATE public.tool_data_base SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", status, baseId);
+        auditService.record(actorPhone, enabled ? "ENABLE_TOOL_DATA_SPACE" : "DISABLE_TOOL_DATA_SPACE",
+                "tool_data_base", baseId, "status=" + status, request);
+        return toolDataSpace(baseId).space();
+    }
+
+    public PageResult<ToolDataAuditRow> toolDataAudits(Long baseId, int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        SqlParts parts = new SqlParts("FROM public.tool_data_audit_event a WHERE 1=1");
+        if (baseId != null) {
+            parts.add("AND a.base_id = ?", baseId);
+        }
+        long total = jdbcTemplate.queryForObject("SELECT COUNT(*) " + parts.fromWhere, Long.class, parts.args.toArray());
+        List<Object> args = new ArrayList<>(parts.args);
+        args.add(safeSize);
+        args.add((long) safePage * safeSize);
+        List<ToolDataAuditRow> rows = jdbcTemplate.query("""
+                SELECT a.id, a.base_id, a.actor_user_id, a.action, a.table_key, a.detail, a.created_at
+                """ + parts.fromWhere + """
+                ORDER BY a.created_at DESC, a.id DESC
+                LIMIT ? OFFSET ?
+                """, (rs, rowNum) -> new ToolDataAuditRow(
+                        rs.getLong("id"),
+                        (Long) rs.getObject("base_id"),
+                        (Long) rs.getObject("actor_user_id"),
+                        rs.getString("action"),
+                        rs.getString("table_key"),
+                        rs.getString("detail"),
+                        toLocalDateTime(rs.getTimestamp("created_at"))
+                ), args.toArray());
+        return PageResult.of(rows, safePage, safeSize, total);
+    }
+
     private static boolean hasText(String value) {
         return value != null && !value.trim().isEmpty();
+    }
+
+    private static LocalDateTime toLocalDateTime(Timestamp timestamp) {
+        return timestamp == null ? null : timestamp.toLocalDateTime();
     }
 
     private static final class SqlParts {
@@ -3353,6 +3493,50 @@ public class AdminDataService {
             long todayPosts,
             long todayComments,
             long todayAiUsages
+    ) {
+    }
+
+    public record ToolDataSpaceRow(
+            long id,
+            String scope,
+            long ownerUserId,
+            String workspacePublicId,
+            String toolPublicId,
+            String title,
+            String status,
+            long tableCount,
+            long recordCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record ToolDataTableRow(
+            long id,
+            String tableKey,
+            String name,
+            String access,
+            String status,
+            long recordCount,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record ToolDataSpaceDetail(
+            ToolDataSpaceRow space,
+            List<ToolDataTableRow> tables
+    ) {
+    }
+
+    public record ToolDataAuditRow(
+            long id,
+            Long baseId,
+            Long actorUserId,
+            String action,
+            String tableKey,
+            String detail,
+            LocalDateTime createdAt
     ) {
     }
 

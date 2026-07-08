@@ -52,7 +52,99 @@ public class SchemaMaintenance implements ApplicationRunner {
         ensurePostUpdateSubmissionSchema();
         ensureCreatorRevenueSchema();
         ensureUserBehaviorEventSchema();
+        ensureToolDataSchema();
         log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensureToolDataSchema() {
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.tool_data_base_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.tool_data_table_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.tool_data_field_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.tool_data_record_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.tool_data_audit_event_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.tool_data_base (
+                    id bigint NOT NULL DEFAULT nextval('public.tool_data_base_id_seq'::regclass),
+                    scope varchar(16) NOT NULL DEFAULT 'WORKSPACE',
+                    owner_user_id bigint NOT NULL,
+                    workspace_public_id varchar(64),
+                    tool_public_id varchar(64),
+                    status varchar(16) NOT NULL DEFAULT 'ACTIVE',
+                    max_tables integer NOT NULL DEFAULT 10,
+                    max_records_per_table integer NOT NULL DEFAULT 10000,
+                    max_record_bytes integer NOT NULL DEFAULT 16384,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_tool_data_base PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.tool_data_table (
+                    id bigint NOT NULL DEFAULT nextval('public.tool_data_table_id_seq'::regclass),
+                    base_id bigint NOT NULL,
+                    table_key varchar(32) NOT NULL,
+                    name varchar(80) NOT NULL DEFAULT '',
+                    access varchar(32) NOT NULL DEFAULT 'PRIVATE',
+                    unique_by_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+                    status varchar(16) NOT NULL DEFAULT 'ACTIVE',
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_tool_data_table PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.tool_data_field (
+                    id bigint NOT NULL DEFAULT nextval('public.tool_data_field_id_seq'::regclass),
+                    table_id bigint NOT NULL,
+                    field_key varchar(32) NOT NULL,
+                    name varchar(80) NOT NULL DEFAULT '',
+                    type varchar(16) NOT NULL,
+                    required boolean NOT NULL DEFAULT false,
+                    indexed boolean NOT NULL DEFAULT false,
+                    max_length integer,
+                    default_value jsonb NOT NULL DEFAULT 'null'::jsonb,
+                    options_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+                    status varchar(16) NOT NULL DEFAULT 'ACTIVE',
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_tool_data_field PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.tool_data_record (
+                    id bigint NOT NULL DEFAULT nextval('public.tool_data_record_id_seq'::regclass),
+                    table_id bigint NOT NULL,
+                    record_id varchar(64) NOT NULL,
+                    owner_user_id bigint NOT NULL,
+                    record_key varchar(500),
+                    data jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    status varchar(16) NOT NULL DEFAULT 'ACTIVE',
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_tool_data_record PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.tool_data_audit_event (
+                    id bigint NOT NULL DEFAULT nextval('public.tool_data_audit_event_id_seq'::regclass),
+                    base_id bigint,
+                    actor_user_id bigint,
+                    action varchar(64) NOT NULL,
+                    table_key varchar(32),
+                    detail text,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_tool_data_audit_event PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_tool_data_base_workspace ON public.tool_data_base(scope, workspace_public_id) WHERE scope = 'WORKSPACE'");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_tool_data_base_tool ON public.tool_data_base(scope, tool_public_id) WHERE scope = 'TOOL'");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_tool_data_table_active_key ON public.tool_data_table(base_id, table_key) WHERE status = 'ACTIVE'");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_tool_data_field_active_key ON public.tool_data_field(table_id, field_key) WHERE status = 'ACTIVE'");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_tool_data_record_id ON public.tool_data_record(record_id)");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_tool_data_record_key ON public.tool_data_record(table_id, record_key) WHERE status = 'ACTIVE' AND record_key IS NOT NULL");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tool_data_record_table_owner ON public.tool_data_record(table_id, owner_user_id, updated_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tool_data_record_data_gin ON public.tool_data_record USING gin(data)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tool_data_audit_base_created ON public.tool_data_audit_event(base_id, created_at DESC)");
     }
 
     private void ensureUserBehaviorEventSchema() {
