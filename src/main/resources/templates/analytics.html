@@ -25,6 +25,8 @@
       <div class="stat">AI 使用用户<strong th:text="${analytics.summary.aiUsers}">0</strong><span>完成 AI 运行</span></div>
       <div class="stat">AI 运行次数<strong th:text="${analytics.summary.aiRuns}">0</strong><span>成功使用次数</span></div>
       <div class="stat">消耗灵感<strong th:text="${analytics.summary.lycheeConsumed}">0</strong><span>真实业务消耗</span></div>
+      <div class="stat">分享次数<strong th:text="${analytics.summary.postShares}">0</strong><span>用户主动分享</span></div>
+      <div class="stat">分享访问<strong th:text="${analytics.summary.postShareOpens}">0</strong><span>通过分享页进入</span></div>
       <div class="stat">付费用户<strong th:text="${analytics.summary.paidUsers}">0</strong><span>支付成功用户</span></div>
       <div class="stat">收入<strong th:text="${'¥' + analytics.summary.revenueYuan()}">¥0.00</strong><span>支付成功金额</span></div>
     </section>
@@ -196,14 +198,14 @@
     <section class="card">
       <div class="card-title">
         <h2>作品/工具商业排行</h2>
-        <span class="muted">横向比较曝光、运行、消耗和折算收入</span>
+        <span class="muted">横向比较曝光、传播、运行、消耗和折算收入</span>
       </div>
       <div class="chart-canvas chart-canvas-wide">
         <canvas id="analyticsToolChart" aria-label="作品工具商业排行图"></canvas>
       </div>
       <div class="empty-chart" id="analyticsToolEmpty" hidden>暂无工具排行数据</div>
       <table>
-        <thead><tr><th>工具</th><th>曝光</th><th>点击/查看</th><th>点击率</th><th>运行</th><th>点击到运行</th><th>消耗灵感</th><th>折算收入</th><th>单次收入</th></tr></thead>
+        <thead><tr><th>工具</th><th>曝光</th><th>点击/查看</th><th>点击率</th><th>分享</th><th>分享访问</th><th>访问率</th><th>运行</th><th>点击到运行</th><th>消耗灵感</th><th>折算收入</th><th>单次收入</th></tr></thead>
         <tbody>
         <tr th:each="item : ${analytics.topObjects}">
           <td>
@@ -213,13 +215,16 @@
           <td><div class="metric-bar"><span th:style="${item.exposureWidthStyle(analytics.maxToolExposure())}"></span></div><span th:text="${item.exposures}">0</span></td>
           <td th:text="${item.clicks}">0</td>
           <td th:text="${item.clickRateText()}">0.00%</td>
+          <td th:text="${item.shares}">0</td>
+          <td th:text="${item.shareOpens}">0</td>
+          <td th:text="${item.shareOpenRateText()}">0.00%</td>
           <td><div class="metric-bar accent"><span th:style="${item.runWidthStyle(analytics.maxToolRuns())}"></span></div><span th:text="${item.runs}">0</span></td>
           <td th:text="${item.runRateText()}">0.00%</td>
           <td><div class="metric-bar warning"><span th:style="${item.lycheeWidthStyle(analytics.maxToolLychee())}"></span></div><span th:text="${item.lycheeConsumed}">0</span></td>
           <td th:text="${'¥' + item.estimatedRevenueYuan()}">¥0.00</td>
           <td th:text="${'¥' + item.avgRunRevenueYuan()}">¥0.00</td>
         </tr>
-        <tr th:if="${#lists.isEmpty(analytics.topObjects)}"><td colspan="9" class="muted">暂无工具排行数据</td></tr>
+        <tr th:if="${#lists.isEmpty(analytics.topObjects)}"><td colspan="12" class="muted">暂无工具排行数据</td></tr>
         </tbody>
       </table>
     </section>
@@ -289,7 +294,7 @@
         <span class="muted">可用于核对图表数据</span>
       </div>
       <table>
-        <thead><tr><th>日期</th><th>访客</th><th>AI 用户</th><th>AI 运行</th><th>消耗灵感</th><th>付费订单</th><th>收入</th></tr></thead>
+        <thead><tr><th>日期</th><th>访客</th><th>AI 用户</th><th>AI 运行</th><th>消耗灵感</th><th>分享</th><th>分享访问</th><th>付费订单</th><th>收入</th></tr></thead>
         <tbody>
         <tr th:each="row : ${analytics.trend}">
           <td th:text="${row.day}"></td>
@@ -297,10 +302,12 @@
           <td th:text="${row.aiUsers}">0</td>
           <td th:text="${row.aiRuns}">0</td>
           <td th:text="${row.lycheeConsumed}">0</td>
+          <td th:text="${row.postShares}">0</td>
+          <td th:text="${row.postShareOpens}">0</td>
           <td th:text="${row.paidOrders}">0</td>
           <td th:text="${'¥' + row.revenueYuan()}">¥0.00</td>
         </tr>
-        <tr th:if="${#lists.isEmpty(analytics.trend)}"><td colspan="7" class="muted">暂无趋势数据</td></tr>
+        <tr th:if="${#lists.isEmpty(analytics.trend)}"><td colspan="9" class="muted">暂无趋势数据</td></tr>
         </tbody>
       </table>
     </section>

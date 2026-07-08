@@ -23,7 +23,9 @@ class AdminDataServiceBusinessMetricsTests {
                 3,
                 2,
                 2000,
-                1
+                1,
+                4,
+                6
         );
         AdminDataService.BusinessValueSummary value = new AdminDataService.BusinessValueSummary(
                 1,
@@ -51,6 +53,8 @@ class AdminDataServiceBusinessMetricsTests {
                 "测试工具",
                 10,
                 5,
+                3,
+                2,
                 2,
                 270
         );
@@ -94,11 +98,11 @@ class AdminDataServiceBusinessMetricsTests {
 
         String json = (String) method.invoke(
                 service,
-                List.of(new AdminDataService.BehaviorTrendRow(LocalDate.of(2026, 7, 8), 10, 4, 8, 270, 2, 2000)),
+                List.of(new AdminDataService.BehaviorTrendRow(LocalDate.of(2026, 7, 8), 10, 4, 8, 270, 2, 2000, 3, 2)),
                 List.of(new AdminDataService.ConversionMetric("创建订单 -> 支付成功", 10, 6)),
                 List.of(new AdminDataService.EventBreakdownRow("PAYMENT_SUCCESS", "REVENUE", 6, 4, 0, 2000)),
                 List.of(new AdminDataService.SourceBreakdownRow("首页推荐", 12, 8, 5, 2, 2000)),
-                List.of(new AdminDataService.TopBehaviorObjectRow("tool-1", "中文工具", 20, 10, 3, 270)),
+                List.of(new AdminDataService.TopBehaviorObjectRow("tool-1", "中文工具", 20, 10, 4, 3, 3, 270)),
                 List.of(new AdminDataService.CreatorWorkRevenueRow("tool-1", "创作者作品", 9, "13800000000", "创作者", 2, 270, 270, 100, 170, 34))
         );
 
@@ -108,6 +112,8 @@ class AdminDataServiceBusinessMetricsTests {
         assertThat(root.get("events").get(0).get("label").asText()).isEqualTo("PAYMENT_SUCCESS");
         assertThat(root.get("sources").get(0).get("label").asText()).isEqualTo("首页推荐");
         assertThat(root.get("tools").get(0).get("label").asText()).isEqualTo("中文工具");
+        assertThat(root.get("tools").get(0).get("shares").asLong()).isEqualTo(4);
+        assertThat(root.get("tools").get(0).get("shareOpens").asLong()).isEqualTo(3);
         assertThat(root.get("tools").get(0).get("estimatedRevenueCents").asLong()).isEqualTo(270);
         assertThat(root.get("creatorWorks").get(0).get("label").asText()).isEqualTo("创作者作品");
         assertThat(root.get("creatorWorks").get(0).get("creatorAmountCents").asLong()).isEqualTo(34);

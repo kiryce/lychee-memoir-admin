@@ -2007,7 +2007,9 @@ public class AdminDataService {
                        count(*) filter (where event_name = 'PAYMENT_SUCCESS') as paid_orders,
                        count(distinct user_id) filter (where event_name = 'PAYMENT_SUCCESS') as paid_users,
                        coalesce(sum(amount_cents) filter (where event_name = 'PAYMENT_SUCCESS'), 0) as revenue_cents,
-                       count(*) filter (where event_name = 'POST_CREATED') as post_created
+                       count(*) filter (where event_name = 'POST_CREATED') as post_created,
+                       count(*) filter (where event_name in ('POST_SHARE', 'POST_SHARE_CLICKED')) as post_shares,
+                       count(*) filter (where event_name = 'POST_SHARE_OPEN') as post_share_opens
                 """ + parts.fromWhere, (rs, rowNum) -> new BehaviorSummary(
                 rs.getLong("total_events"),
                 rs.getLong("active_visitors"),
@@ -2018,7 +2020,9 @@ public class AdminDataService {
                 rs.getLong("paid_orders"),
                 rs.getLong("paid_users"),
                 rs.getLong("revenue_cents"),
-                rs.getLong("post_created")
+                rs.getLong("post_created"),
+                rs.getLong("post_shares"),
+                rs.getLong("post_share_opens")
         ), parts.args.toArray());
     }
 
@@ -2225,7 +2229,9 @@ public class AdminDataService {
                        count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as ai_runs,
                        coalesce(sum(amount_lychee) filter (where event_name = 'LYCHEE_CONSUMED'), 0) as lychee_consumed,
                        count(*) filter (where event_name = 'PAYMENT_SUCCESS') as paid_orders,
-                       coalesce(sum(amount_cents) filter (where event_name = 'PAYMENT_SUCCESS'), 0) as revenue_cents
+                       coalesce(sum(amount_cents) filter (where event_name = 'PAYMENT_SUCCESS'), 0) as revenue_cents,
+                       count(*) filter (where event_name in ('POST_SHARE', 'POST_SHARE_CLICKED')) as post_shares,
+                       count(*) filter (where event_name = 'POST_SHARE_OPEN') as post_share_opens
                 """ + parts.fromWhere + """
                 group by occurred_at::date
                 order by day desc
@@ -2237,7 +2243,9 @@ public class AdminDataService {
                 rs.getLong("ai_runs"),
                 rs.getLong("lychee_consumed"),
                 rs.getLong("paid_orders"),
-                rs.getLong("revenue_cents")
+                rs.getLong("revenue_cents"),
+                rs.getLong("post_shares"),
+                rs.getLong("post_share_opens")
         ), parts.args.toArray());
     }
 
@@ -2249,17 +2257,21 @@ public class AdminDataService {
                        max(object_title_snapshot) as object_title,
                        count(*) filter (where event_name = 'AI_TOOL_CARD_EXPOSED') as exposures,
                        count(*) filter (where event_name in ('AI_TOOL_CARD_CLICKED', 'AI_TOOL_DETAIL_VIEW')) as clicks,
+                       count(*) filter (where event_name in ('POST_SHARE', 'POST_SHARE_CLICKED')) as shares,
+                       count(*) filter (where event_name = 'POST_SHARE_OPEN') as share_opens,
                        count(*) filter (where event_name = 'AI_TOOL_RUN_SUCCESS') as runs,
                        coalesce(sum(amount_lychee) filter (where event_name = 'LYCHEE_CONSUMED'), 0) as lychee_consumed
                 """ + parts.fromWhere + """
                 group by object_id
-                order by runs desc, clicks desc, exposures desc
+                order by runs desc, share_opens desc, shares desc, clicks desc, exposures desc
                 limit 20
                 """, (rs, rowNum) -> new TopBehaviorObjectRow(
                 rs.getString("object_id"),
                 rs.getString("object_title"),
                 rs.getLong("exposures"),
                 rs.getLong("clicks"),
+                rs.getLong("shares"),
+                rs.getLong("share_opens"),
                 rs.getLong("runs"),
                 rs.getLong("lychee_consumed")
         ), parts.args.toArray());
@@ -2412,6 +2424,8 @@ public class AdminDataService {
             item.put("visitors", row.visitors());
             item.put("aiRuns", row.aiRuns());
             item.put("revenueCents", row.revenueCents());
+            item.put("postShares", row.postShares());
+            item.put("postShareOpens", row.postShareOpens());
             chartRows.add(item);
         }
         return chartRows;
@@ -2476,6 +2490,8 @@ public class AdminDataService {
             item.put("label", firstNonBlank(row.objectTitle(), row.objectId(), "-"));
             item.put("exposures", row.exposures());
             item.put("clicks", row.clicks());
+            item.put("shares", row.shares());
+            item.put("shareOpens", row.shareOpens());
             item.put("runs", row.runs());
             item.put("lycheeConsumed", row.lycheeConsumed());
             item.put("estimatedRevenueCents", row.estimatedRevenueCents());
@@ -4223,7 +4239,9 @@ public class AdminDataService {
             long paidOrders,
             long paidUsers,
             long revenueCents,
-            long postCreated
+            long postCreated,
+            long postShares,
+            long postShareOpens
     ) {
         public String revenueYuan() { return formatCents(revenueCents); }
     }
@@ -4302,7 +4320,9 @@ public class AdminDataService {
             long aiRuns,
             long lycheeConsumed,
             long paidOrders,
-            long revenueCents
+            long revenueCents,
+            long postShares,
+            long postShareOpens
     ) {
         public String revenueYuan() { return formatCents(revenueCents); }
     }
@@ -4336,10 +4356,13 @@ public class AdminDataService {
             String objectTitle,
             long exposures,
             long clicks,
+            long shares,
+            long shareOpens,
             long runs,
             long lycheeConsumed
     ) {
         public String clickRateText() { return rate(clicks, exposures); }
+        public String shareOpenRateText() { return rate(shareOpens, shares); }
         public String runRateText() { return rate(runs, clicks); }
         public String exposureWidthStyle(long max) { return widthStyle(exposures, max); }
         public String runWidthStyle(long max) { return widthStyle(runs, max); }

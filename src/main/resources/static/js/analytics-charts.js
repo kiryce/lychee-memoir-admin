@@ -74,7 +74,7 @@
 
   function renderTrend() {
     const rows = data.trend || [];
-    const canvas = toggleEmpty("analyticsTrendChart", "analyticsTrendEmpty", rows, ["visitors", "aiRuns", "revenueCents"]);
+    const canvas = toggleEmpty("analyticsTrendChart", "analyticsTrendEmpty", rows, ["visitors", "aiRuns", "revenueCents", "postShareOpens"]);
     if (!canvas) return;
     new Chart(canvas, {
       type: "bar",
@@ -98,6 +98,17 @@
             data: rows.map((row) => value(row, "aiRuns")),
             borderColor: colors.green,
             backgroundColor: "rgba(15, 118, 110, .12)",
+            borderWidth: 2.5,
+            pointRadius: 2,
+            tension: 0.34,
+            yAxisID: "count"
+          },
+          {
+            type: "line",
+            label: "分享访问",
+            data: rows.map((row) => value(row, "postShareOpens")),
+            borderColor: colors.violet,
+            backgroundColor: "rgba(124, 58, 237, .12)",
             borderWidth: 2.5,
             pointRadius: 2,
             tension: 0.34,
@@ -275,7 +286,7 @@
 
   function renderTools() {
     const rows = data.tools || [];
-    const canvas = toggleEmpty("analyticsToolChart", "analyticsToolEmpty", rows, ["estimatedRevenueCents", "runs"]);
+    const canvas = toggleEmpty("analyticsToolChart", "analyticsToolEmpty", rows, ["estimatedRevenueCents", "runs", "shareOpens"]);
     if (!canvas) return;
     new Chart(canvas, {
       type: "bar",
@@ -296,6 +307,15 @@
             data: rows.map((row) => value(row, "runs")),
             backgroundColor: "rgba(37, 99, 235, .22)",
             borderColor: colors.blue,
+            borderWidth: 1,
+            borderRadius: 5,
+            xAxisID: "count"
+          },
+          {
+            label: "分享访问",
+            data: rows.map((row) => value(row, "shareOpens")),
+            backgroundColor: "rgba(124, 58, 237, .24)",
+            borderColor: colors.violet,
             borderWidth: 1,
             borderRadius: 5,
             xAxisID: "count"
