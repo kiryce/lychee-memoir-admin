@@ -21,6 +21,7 @@
 
     <section class="stats analytics-hero">
       <div class="stat">活跃访客<strong th:text="${analytics.summary.activeVisitors}">0</strong><span>含未登录访客</span></div>
+      <div class="stat">活跃用户<strong th:text="${analytics.summary.activeUsers}">0</strong><span>登录用户口径</span></div>
       <div class="stat">AI 使用用户<strong th:text="${analytics.summary.aiUsers}">0</strong><span>完成 AI 运行</span></div>
       <div class="stat">AI 运行次数<strong th:text="${analytics.summary.aiRuns}">0</strong><span>成功使用次数</span></div>
       <div class="stat">消耗灵感<strong th:text="${analytics.summary.lycheeConsumed}">0</strong><span>真实业务消耗</span></div>
@@ -39,17 +40,10 @@
           <span><i class="dot runs"></i>AI 运行</span>
           <span><i class="dot revenue"></i>收入</span>
         </div>
-        <div class="line-chart-wrap" th:if="${!#lists.isEmpty(analytics.trend)}">
-          <svg class="line-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="商业趋势">
-            <line x1="0" y1="92" x2="100" y2="92"></line>
-            <line x1="0" y1="50" x2="100" y2="50"></line>
-            <line x1="0" y1="8" x2="100" y2="8"></line>
-            <polyline class="series visitors" th:attr="points=${analytics.visitorTrendPoints()}"></polyline>
-            <polyline class="series runs" th:attr="points=${analytics.aiRunTrendPoints()}"></polyline>
-            <polyline class="series revenue" th:attr="points=${analytics.revenueTrendPoints()}"></polyline>
-          </svg>
+        <div class="chart-canvas chart-canvas-tall">
+          <canvas id="analyticsTrendChart" aria-label="商业趋势图"></canvas>
         </div>
-        <div class="empty-chart" th:if="${#lists.isEmpty(analytics.trend)}">暂无趋势数据</div>
+        <div class="empty-chart" id="analyticsTrendEmpty" hidden>暂无趋势数据</div>
         <div class="chart-notes">
           <span>访客峰值 <strong th:text="${analytics.maxTrendVisitors()}">0</strong></span>
           <span>AI 运行峰值 <strong th:text="${analytics.maxTrendAiRuns()}">0</strong></span>
@@ -61,6 +55,32 @@
         <div class="card-title">
           <h2>商业效率</h2>
           <span class="muted">关键转化和人均价值</span>
+        </div>
+        <div class="retention-grid">
+          <div>
+            <span>ARPU</span>
+            <strong th:text="${'¥' + analytics.businessValue.arpuYuan(analytics.summary)}">¥0.00</strong>
+          </div>
+          <div>
+            <span>ARPPU</span>
+            <strong th:text="${'¥' + analytics.businessValue.arppuYuan(analytics.summary)}">¥0.00</strong>
+          </div>
+          <div>
+            <span>付费率</span>
+            <strong th:text="${analytics.businessValue.activeUserPaymentRateText(analytics.summary)}">0.00%</strong>
+          </div>
+          <div>
+            <span>复购率</span>
+            <strong th:text="${analytics.businessValue.repeatPurchaseRateText(analytics.summary)}">0.00%</strong>
+          </div>
+          <div>
+            <span>人均消耗灵感</span>
+            <strong th:text="${analytics.businessValue.lycheePerAiUserText(analytics.summary)}">0.00</strong>
+          </div>
+          <div>
+            <span>复购用户</span>
+            <strong th:text="${analytics.businessValue.repeatPayingUsers}">0</strong>
+          </div>
         </div>
         <div class="insight-list">
           <div class="insight-item" th:each="item : ${analytics.insights}">
@@ -79,6 +99,10 @@
           <h2>商业闭环漏斗</h2>
           <span class="muted">看用户在哪一步流失</span>
         </div>
+        <div class="chart-canvas chart-canvas-funnel">
+          <canvas id="analyticsFunnelChart" aria-label="商业闭环漏斗图"></canvas>
+        </div>
+        <div class="empty-chart" id="analyticsFunnelEmpty" hidden>暂无漏斗数据</div>
         <div class="funnel">
           <div class="funnel-row" th:each="item : ${analytics.funnel}">
             <div class="funnel-label">
@@ -129,6 +153,10 @@
           <h2>事件分布</h2>
           <span class="muted">哪些行为贡献最多数据</span>
         </div>
+        <div class="chart-canvas chart-canvas-donut">
+          <canvas id="analyticsEventChart" aria-label="事件分布图"></canvas>
+        </div>
+        <div class="empty-chart" id="analyticsEventEmpty" hidden>暂无事件数据</div>
         <div class="bar-list">
           <div class="bar-row" th:each="item : ${analytics.eventBreakdown}">
             <div>
@@ -147,6 +175,10 @@
           <h2>来源分布</h2>
           <span class="muted">看入口是否带来使用和收入</span>
         </div>
+        <div class="chart-canvas">
+          <canvas id="analyticsSourceChart" aria-label="来源分布图"></canvas>
+        </div>
+        <div class="empty-chart" id="analyticsSourceEmpty" hidden>暂无来源数据</div>
         <div class="bar-list">
           <div class="bar-row source-row" th:each="item : ${analytics.sourceBreakdown}">
             <div>
@@ -164,10 +196,14 @@
     <section class="card">
       <div class="card-title">
         <h2>作品/工具商业排行</h2>
-        <span class="muted">横向比较曝光、运行和消耗</span>
+        <span class="muted">横向比较曝光、运行、消耗和折算收入</span>
       </div>
+      <div class="chart-canvas chart-canvas-wide">
+        <canvas id="analyticsToolChart" aria-label="作品工具商业排行图"></canvas>
+      </div>
+      <div class="empty-chart" id="analyticsToolEmpty" hidden>暂无工具排行数据</div>
       <table>
-        <thead><tr><th>工具</th><th>曝光</th><th>点击/查看</th><th>点击率</th><th>运行</th><th>点击到运行</th><th>消耗灵感</th></tr></thead>
+        <thead><tr><th>工具</th><th>曝光</th><th>点击/查看</th><th>点击率</th><th>运行</th><th>点击到运行</th><th>消耗灵感</th><th>折算收入</th><th>单次收入</th></tr></thead>
         <tbody>
         <tr th:each="item : ${analytics.topObjects}">
           <td>
@@ -180,8 +216,44 @@
           <td><div class="metric-bar accent"><span th:style="${item.runWidthStyle(analytics.maxToolRuns())}"></span></div><span th:text="${item.runs}">0</span></td>
           <td th:text="${item.runRateText()}">0.00%</td>
           <td><div class="metric-bar warning"><span th:style="${item.lycheeWidthStyle(analytics.maxToolLychee())}"></span></div><span th:text="${item.lycheeConsumed}">0</span></td>
+          <td th:text="${'¥' + item.estimatedRevenueYuan()}">¥0.00</td>
+          <td th:text="${'¥' + item.avgRunRevenueYuan()}">¥0.00</td>
         </tr>
-        <tr th:if="${#lists.isEmpty(analytics.topObjects)}"><td colspan="7" class="muted">暂无工具排行数据</td></tr>
+        <tr th:if="${#lists.isEmpty(analytics.topObjects)}"><td colspan="9" class="muted">暂无工具排行数据</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <h2>创作者作品收入排行</h2>
+        <span class="muted">按用户消耗灵感折算收入，另展示平台利润和创作者分成</span>
+      </div>
+      <div class="chart-canvas chart-canvas-wide">
+        <canvas id="analyticsCreatorWorkChart" aria-label="创作者作品收入排行图"></canvas>
+      </div>
+      <div class="empty-chart" id="analyticsCreatorWorkEmpty" hidden>暂无创作者作品收入数据</div>
+      <table>
+        <thead><tr><th>作品</th><th>创作者</th><th>使用次数</th><th>消耗灵感</th><th>折算收入</th><th>平台成本</th><th>利润</th><th>创作者分成</th><th>单次收入</th></tr></thead>
+        <tbody>
+        <tr th:each="item : ${analytics.creatorWorkRevenue}">
+          <td>
+            <span th:text="${item.toolTitle ?: '-'}"></span>
+            <div class="muted" th:text="${item.toolPublicId}"></div>
+          </td>
+          <td>
+            <a th:href="@{/users/{id}(id=${item.creatorUserId})}" th:text="${item.creatorLabel()}">创作者</a>
+            <div class="muted" th:text="${item.creatorPhone ?: '-'}"></div>
+          </td>
+          <td th:text="${item.usageCount}">0</td>
+          <td th:text="${item.grossLycheeAmount}">0</td>
+          <td><div class="metric-bar accent"><span th:style="${item.revenueWidthStyle(analytics.maxCreatorWorkRevenueCents())}"></span></div><span th:text="${'¥' + item.grossRevenueYuan()}">¥0.00</span></td>
+          <td th:text="${'¥' + item.platformCostYuan()}">¥0.00</td>
+          <td th:text="${'¥' + item.profitYuan()}">¥0.00</td>
+          <td th:text="${'¥' + item.creatorAmountYuan()}">¥0.00</td>
+          <td th:text="${'¥' + item.avgUsageRevenueYuan()}">¥0.00</td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(analytics.creatorWorkRevenue)}"><td colspan="9" class="muted">暂无创作者作品收入数据</td></tr>
         </tbody>
       </table>
     </section>
@@ -274,5 +346,8 @@
     </section>
   </main>
 </div>
+<script id="analytics-chart-data" type="application/json" th:text="${analytics.chartDataJson}">{}</script>
+<script th:src="@{/vendor/chart.umd.min.js}"></script>
+<script th:src="@{/js/analytics-charts.js}"></script>
 </body>
 </html>

@@ -616,6 +616,42 @@ tbody tr:hover {
   min-height: 342px;
 }
 
+.chart-canvas {
+  position: relative;
+  height: 260px;
+  margin: 12px 0 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 12px;
+  background: linear-gradient(180deg, #fff 0%, #fafbfc 100%);
+}
+
+.chart-canvas canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.chart-canvas-tall {
+  height: 300px;
+}
+
+.chart-canvas-funnel {
+  height: 280px;
+}
+
+.chart-canvas-donut {
+  height: 280px;
+}
+
+.chart-canvas-wide {
+  height: 340px;
+}
+
+.chart-canvas[hidden] {
+  display: none;
+}
+
 .chart-legend,
 .chart-notes {
   display: flex;
@@ -701,10 +737,15 @@ tbody tr:hover {
   display: grid;
   place-items: center;
   min-height: 120px;
+  margin: 12px 0 16px;
   border: 1px dashed var(--line);
   border-radius: 8px;
   color: var(--muted);
   background: var(--panel-soft);
+}
+
+.empty-chart[hidden] {
+  display: none;
 }
 
 .insight-list {
@@ -915,5 +956,13 @@ tbody tr:hover {
   .insight-list,
   .retention-grid {
     grid-template-columns: 1fr;
+  }
+
+  .chart-canvas,
+  .chart-canvas-tall,
+  .chart-canvas-funnel,
+  .chart-canvas-donut,
+  .chart-canvas-wide {
+    height: 300px;
   }
 }

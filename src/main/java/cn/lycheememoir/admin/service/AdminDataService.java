@@ -11,9 +11,11 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1963,16 +1965,32 @@ public class AdminDataService {
         LocalDateTime effectiveTo = toDate;
         BehaviorSummary summary = behaviorSummary(effectiveFrom, effectiveTo);
         List<ConversionMetric> funnel = conversionFunnel(effectiveFrom, effectiveTo);
+        List<TopBehaviorObjectRow> topObjects = topBehaviorObjects(effectiveFrom, effectiveTo);
+        List<CreatorWorkRevenueRow> creatorWorkRevenue = creatorWorkRevenueRows(effectiveFrom, effectiveTo);
+        RetentionSummary retention = retentionSummary(effectiveFrom, effectiveTo);
+        List<BehaviorTrendRow> trend = behaviorTrend(effectiveFrom, effectiveTo);
+        List<EventBreakdownRow> eventBreakdown = eventBreakdown(effectiveFrom, effectiveTo);
+        List<SourceBreakdownRow> sourceBreakdown = sourceBreakdown(effectiveFrom, effectiveTo);
+        List<ToolDiagnosticRow> toolDiagnostics = toolDiagnostics(effectiveFrom, effectiveTo);
+        BusinessValueSummary businessValue = businessValueSummary(
+                summary,
+                repeatPayingUsers(effectiveFrom, effectiveTo),
+                effectiveFrom,
+                effectiveTo
+        );
         return new BehaviorAnalytics(
                 summary,
-                commercialInsights(summary, funnel),
+                businessValue,
+                commercialInsights(summary, businessValue, funnel),
                 funnel,
-                retentionSummary(effectiveFrom, effectiveTo),
-                behaviorTrend(effectiveFrom, effectiveTo),
-                eventBreakdown(effectiveFrom, effectiveTo),
-                sourceBreakdown(effectiveFrom, effectiveTo),
-                topBehaviorObjects(effectiveFrom, effectiveTo),
-                toolDiagnostics(effectiveFrom, effectiveTo),
+                retention,
+                trend,
+                eventBreakdown,
+                sourceBreakdown,
+                topObjects,
+                creatorWorkRevenue,
+                toolDiagnostics,
+                analyticsChartDataJson(trend, funnel, eventBreakdown, sourceBreakdown, topObjects, creatorWorkRevenue),
                 behaviorEvents(eventName, keyword, effectiveFrom, effectiveTo, page, size)
         );
     }
@@ -2040,7 +2058,79 @@ public class AdminDataService {
         );
     }
 
-    private List<CommercialInsightMetric> commercialInsights(BehaviorSummary summary, List<ConversionMetric> funnel) {
+    private BusinessValueSummary businessValueSummary(
+            BehaviorSummary summary,
+            long repeatPayingUsers,
+            LocalDateTime from,
+            LocalDateTime to
+    ) {
+        RevenueAggregate toolRevenue = toolRevenueAggregate(from, to);
+        RevenueAggregate creatorWorkRevenue = creatorWorkRevenueAggregate(from, to);
+        return new BusinessValueSummary(
+                repeatPayingUsers,
+                toolRevenue.itemCount(),
+                toolRevenue.revenueCents(),
+                safeDivideCents(toolRevenue.revenueCents(), toolRevenue.itemCount()),
+                creatorWorkRevenue.itemCount(),
+                creatorWorkRevenue.revenueCents(),
+                safeDivideCents(creatorWorkRevenue.revenueCents(), creatorWorkRevenue.itemCount())
+        );
+    }
+
+    private RevenueAggregate toolRevenueAggregate(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        parts.add("and object_type = 'AI_TOOL' and object_id is not null and event_name = 'LYCHEE_CONSUMED'");
+        return jdbcTemplate.queryForObject("""
+                select count(distinct object_id) as item_count,
+                       coalesce(sum(amount_lychee), 0) as revenue_cents
+                """ + parts.fromWhere, (rs, rowNum) -> new RevenueAggregate(
+                rs.getLong("item_count"),
+                rs.getLong("revenue_cents")
+        ), parts.args.toArray());
+    }
+
+    private RevenueAggregate creatorWorkRevenueAggregate(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_earning_ledger e
+                where e.status <> 'VOIDED'
+                  and e.tool_public_id is not null
+                """);
+        addDateRange(parts, "e.earned_at", from, to);
+        return jdbcTemplate.queryForObject("""
+                select count(*) as item_count,
+                       coalesce(sum(gross_revenue_cents), 0) as revenue_cents
+                from (
+                    select e.tool_public_id,
+                           e.creator_user_id,
+                           coalesce(sum(coalesce(e.gross_revenue_centi_cents, e.gross_revenue_cents::bigint * 100)), 0) / 100 as gross_revenue_cents
+                    """ + parts.fromWhere + """
+                    group by e.tool_public_id, e.creator_user_id
+                ) works
+                """, (rs, rowNum) -> new RevenueAggregate(
+                rs.getLong("item_count"),
+                rs.getLong("revenue_cents")
+        ), parts.args.toArray());
+    }
+
+    private long repeatPayingUsers(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = behaviorDateParts(from, to);
+        parts.add("and event_name = 'PAYMENT_SUCCESS' and user_id is not null");
+        Long count = jdbcTemplate.queryForObject("""
+                select count(*) from (
+                    select user_id
+                    """ + parts.fromWhere + """
+                    group by user_id
+                    having count(*) >= 2
+                ) repeated
+                """, Long.class, parts.args.toArray());
+        return count == null ? 0L : count;
+    }
+
+    private List<CommercialInsightMetric> commercialInsights(
+            BehaviorSummary summary,
+            BusinessValueSummary businessValue,
+            List<ConversionMetric> funnel
+    ) {
         ConversionMetric exposureToClick = metricByName(funnel, "工具曝光 -> 点击");
         ConversionMetric detailToRun = metricByName(funnel, "详情查看 -> 点击运行");
         ConversionMetric runToSuccess = metricByName(funnel, "点击运行 -> 运行成功");
@@ -2050,10 +2140,15 @@ public class AdminDataService {
                 new CommercialInsightMetric("详情运行率", detailToRun.rateText(), "%s / %s".formatted(detailToRun.convertedCount(), detailToRun.baseCount()), "意愿"),
                 new CommercialInsightMetric("运行成功率", runToSuccess.rateText(), "%s / %s".formatted(runToSuccess.convertedCount(), runToSuccess.baseCount()), "体验"),
                 new CommercialInsightMetric("支付成功率", orderToPaid.rateText(), "%s / %s".formatted(orderToPaid.convertedCount(), orderToPaid.baseCount()), "收入"),
+                new CommercialInsightMetric("ARPU", "¥" + businessValue.arpuYuan(summary), "%s 活跃登录用户".formatted(summary.activeUsers()), "收入"),
+                new CommercialInsightMetric("ARPPU", "¥" + businessValue.arppuYuan(summary), "%s 付费用户".formatted(summary.paidUsers()), "收入"),
+                new CommercialInsightMetric("活跃用户付费率", businessValue.activeUserPaymentRateText(summary), "%s 付费 / %s 活跃用户".formatted(summary.paidUsers(), summary.activeUsers()), "变现"),
                 new CommercialInsightMetric("AI 用户付费率", rate(summary.paidUsers(), summary.aiUsers()), "%s 付费 / %s AI 用户".formatted(summary.paidUsers(), summary.aiUsers()), "变现"),
+                new CommercialInsightMetric("复购率", businessValue.repeatPurchaseRateText(summary), "%s 复购 / %s 付费用户".formatted(businessValue.repeatPayingUsers(), summary.paidUsers()), "复购"),
                 new CommercialInsightMetric("人均 AI 运行", "%.2f 次".formatted(safeRatio(summary.aiRuns(), summary.aiUsers())), "%s 次运行 / %s AI 用户".formatted(summary.aiRuns(), summary.aiUsers()), "复用"),
                 new CommercialInsightMetric("人均消耗灵感", "%.2f".formatted(safeRatio(summary.lycheeConsumed(), summary.aiUsers())), "%s 灵感 / %s AI 用户".formatted(summary.lycheeConsumed(), summary.aiUsers()), "消耗"),
-                new CommercialInsightMetric("付费客单价", "¥" + formatCents(safeDivideCents(summary.revenueCents(), summary.paidUsers())), "%s 付费用户".formatted(summary.paidUsers()), "收入")
+                new CommercialInsightMetric("单工具平均折算收入", "¥" + businessValue.avgToolRevenueYuan(), "%s 个有使用工具".formatted(businessValue.toolCount()), "折算"),
+                new CommercialInsightMetric("单创作者作品平均折算收入", "¥" + businessValue.avgCreatorWorkRevenueYuan(), "%s 个创作者作品".formatted(businessValue.creatorWorkCount()), "折算")
         );
     }
 
@@ -2242,6 +2337,170 @@ public class AdminDataService {
                 rs.getLong("runs"),
                 rs.getLong("lychee_consumed")
         ), parts.args.toArray());
+    }
+
+    private List<CreatorWorkRevenueRow> creatorWorkRevenueRows(LocalDateTime from, LocalDateTime to) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_earning_ledger e
+                left join public.app_user u on u.id = e.creator_user_id
+                where e.status <> 'VOIDED'
+                  and e.tool_public_id is not null
+                """);
+        addDateRange(parts, "e.earned_at", from, to);
+        return jdbcTemplate.query("""
+                select e.tool_public_id,
+                       max(e.tool_title_snapshot) as tool_title,
+                       e.creator_user_id,
+                       max(u.phone) as creator_phone,
+                       max(u.nickname) as creator_nickname,
+                       count(*) as usage_count,
+                       coalesce(sum(e.gross_lychee_amount), 0) as gross_lychee_amount,
+                       coalesce(sum(coalesce(e.gross_revenue_centi_cents, e.gross_revenue_cents::bigint * 100)), 0) / 100 as gross_revenue_cents,
+                       coalesce(sum(coalesce(e.platform_cost_centi_cents, e.platform_cost_cents::bigint * 100)), 0) / 100 as platform_cost_cents,
+                       coalesce(sum(coalesce(e.profit_centi_cents, e.profit_cents::bigint * 100)), 0) / 100 as profit_cents,
+                       coalesce(sum(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)), 0) / 100 as creator_amount_cents
+                """ + parts.fromWhere + """
+                group by e.tool_public_id, e.creator_user_id
+                order by gross_revenue_cents desc, usage_count desc
+                limit 20
+                """, (rs, rowNum) -> new CreatorWorkRevenueRow(
+                rs.getString("tool_public_id"),
+                rs.getString("tool_title"),
+                rs.getLong("creator_user_id"),
+                rs.getString("creator_phone"),
+                rs.getString("creator_nickname"),
+                rs.getLong("usage_count"),
+                rs.getLong("gross_lychee_amount"),
+                rs.getLong("gross_revenue_cents"),
+                rs.getLong("platform_cost_cents"),
+                rs.getLong("profit_cents"),
+                rs.getLong("creator_amount_cents")
+        ), parts.args.toArray());
+    }
+
+    private String analyticsChartDataJson(
+            List<BehaviorTrendRow> trend,
+            List<ConversionMetric> funnel,
+            List<EventBreakdownRow> eventBreakdown,
+            List<SourceBreakdownRow> sourceBreakdown,
+            List<TopBehaviorObjectRow> topObjects,
+            List<CreatorWorkRevenueRow> creatorWorkRevenue
+    ) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("trend", trendChartRows(trend));
+        payload.put("funnel", funnelChartRows(funnel));
+        payload.put("events", eventChartRows(eventBreakdown));
+        payload.put("sources", sourceChartRows(sourceBreakdown));
+        payload.put("tools", toolChartRows(topObjects));
+        payload.put("creatorWorks", creatorWorkChartRows(creatorWorkRevenue));
+        try {
+            return objectMapper == null ? "{}" : objectMapper.writeValueAsString(payload);
+        } catch (Exception ex) {
+            return "{}";
+        }
+    }
+
+    private List<Map<String, Object>> trendChartRows(List<BehaviorTrendRow> rows) {
+        List<Map<String, Object>> chartRows = new ArrayList<>();
+        if (rows == null) {
+            return chartRows;
+        }
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            BehaviorTrendRow row = rows.get(i);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("label", row.day().toString());
+            item.put("visitors", row.visitors());
+            item.put("aiRuns", row.aiRuns());
+            item.put("revenueCents", row.revenueCents());
+            chartRows.add(item);
+        }
+        return chartRows;
+    }
+
+    private List<Map<String, Object>> funnelChartRows(List<ConversionMetric> rows) {
+        List<Map<String, Object>> chartRows = new ArrayList<>();
+        if (rows == null) {
+            return chartRows;
+        }
+        for (ConversionMetric row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("label", row.name());
+            item.put("base", row.baseCount());
+            item.put("converted", row.convertedCount());
+            item.put("rate", row.rateValue());
+            chartRows.add(item);
+        }
+        return chartRows;
+    }
+
+    private List<Map<String, Object>> eventChartRows(List<EventBreakdownRow> rows) {
+        List<Map<String, Object>> chartRows = new ArrayList<>();
+        if (rows == null) {
+            return chartRows;
+        }
+        for (EventBreakdownRow row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("label", row.eventName());
+            item.put("events", row.events());
+            item.put("visitors", row.visitors());
+            chartRows.add(item);
+        }
+        return chartRows;
+    }
+
+    private List<Map<String, Object>> sourceChartRows(List<SourceBreakdownRow> rows) {
+        List<Map<String, Object>> chartRows = new ArrayList<>();
+        if (rows == null) {
+            return chartRows;
+        }
+        for (SourceBreakdownRow row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("label", row.sourceName());
+            item.put("visitors", row.visitors());
+            item.put("aiRuns", row.aiRuns());
+            item.put("revenueCents", row.revenueCents());
+            chartRows.add(item);
+        }
+        return chartRows;
+    }
+
+    private List<Map<String, Object>> toolChartRows(List<TopBehaviorObjectRow> rows) {
+        List<Map<String, Object>> chartRows = new ArrayList<>();
+        if (rows == null) {
+            return chartRows;
+        }
+        int limit = Math.min(rows.size(), 12);
+        for (int i = 0; i < limit; i++) {
+            TopBehaviorObjectRow row = rows.get(i);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("label", firstNonBlank(row.objectTitle(), row.objectId(), "-"));
+            item.put("exposures", row.exposures());
+            item.put("clicks", row.clicks());
+            item.put("runs", row.runs());
+            item.put("lycheeConsumed", row.lycheeConsumed());
+            item.put("estimatedRevenueCents", row.estimatedRevenueCents());
+            chartRows.add(item);
+        }
+        return chartRows;
+    }
+
+    private List<Map<String, Object>> creatorWorkChartRows(List<CreatorWorkRevenueRow> rows) {
+        List<Map<String, Object>> chartRows = new ArrayList<>();
+        if (rows == null) {
+            return chartRows;
+        }
+        int limit = Math.min(rows.size(), 12);
+        for (int i = 0; i < limit; i++) {
+            CreatorWorkRevenueRow row = rows.get(i);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("label", firstNonBlank(row.toolTitle(), row.toolPublicId(), "-"));
+            item.put("usageCount", row.usageCount());
+            item.put("grossRevenueCents", row.grossRevenueCents());
+            item.put("profitCents", row.profitCents());
+            item.put("creatorAmountCents", row.creatorAmountCents());
+            chartRows.add(item);
+        }
+        return chartRows;
     }
 
     private PageResult<BehaviorEventRow> behaviorEvents(String eventName, String keyword, LocalDateTime from, LocalDateTime to, int page, int size) {
@@ -2745,6 +3004,12 @@ public class AdminDataService {
     ) {
     }
 
+    private record RevenueAggregate(
+            long itemCount,
+            long revenueCents
+    ) {
+    }
+
     private PaymentOrderRow mapPaymentOrderRow(ResultSet rs) throws SQLException {
         return new PaymentOrderRow(
                 rs.getLong("id"),
@@ -3231,6 +3496,13 @@ public class AdminDataService {
 
     private static String firstNonBlank(String first, String fallback) {
         return hasText(first) ? first.trim() : fallback;
+    }
+
+    private static String firstNonBlank(String first, String second, String fallback) {
+        if (hasText(first)) {
+            return first.trim();
+        }
+        return firstNonBlank(second, fallback);
     }
 
     private String nullIfBlank(String value) {
@@ -3913,6 +4185,7 @@ public class AdminDataService {
 
     public record BehaviorAnalytics(
             BehaviorSummary summary,
+            BusinessValueSummary businessValue,
             List<CommercialInsightMetric> insights,
             List<ConversionMetric> funnel,
             RetentionSummary retention,
@@ -3920,7 +4193,9 @@ public class AdminDataService {
             List<EventBreakdownRow> eventBreakdown,
             List<SourceBreakdownRow> sourceBreakdown,
             List<TopBehaviorObjectRow> topObjects,
+            List<CreatorWorkRevenueRow> creatorWorkRevenue,
             List<ToolDiagnosticRow> toolDiagnostics,
+            String chartDataJson,
             PageResult<BehaviorEventRow> events
     ) {
         public String visitorTrendPoints() { return trendPoints(trend, "visitors"); }
@@ -3935,6 +4210,7 @@ public class AdminDataService {
         public long maxToolExposure() { return AdminDataService.maxToolExposure(topObjects); }
         public long maxToolRuns() { return AdminDataService.maxToolRuns(topObjects); }
         public long maxToolLychee() { return AdminDataService.maxToolLychee(topObjects); }
+        public long maxCreatorWorkRevenueCents() { return AdminDataService.maxCreatorWorkRevenueCents(creatorWorkRevenue); }
     }
 
     public record BehaviorSummary(
@@ -3950,6 +4226,36 @@ public class AdminDataService {
             long postCreated
     ) {
         public String revenueYuan() { return formatCents(revenueCents); }
+    }
+
+    public record BusinessValueSummary(
+            long repeatPayingUsers,
+            long toolCount,
+            long toolRevenueCents,
+            long avgToolRevenueCents,
+            long creatorWorkCount,
+            long creatorWorkRevenueCents,
+            long avgCreatorWorkRevenueCents
+    ) {
+        public String arpuYuan(BehaviorSummary summary) {
+            return formatCents(safeDivideCents(summary == null ? 0L : summary.revenueCents(), summary == null ? 0L : summary.activeUsers()));
+        }
+        public String arppuYuan(BehaviorSummary summary) {
+            return formatCents(safeDivideCents(summary == null ? 0L : summary.revenueCents(), summary == null ? 0L : summary.paidUsers()));
+        }
+        public String activeUserPaymentRateText(BehaviorSummary summary) {
+            return rate(summary == null ? 0L : summary.paidUsers(), summary == null ? 0L : summary.activeUsers());
+        }
+        public String repeatPurchaseRateText(BehaviorSummary summary) {
+            return rate(repeatPayingUsers, summary == null ? 0L : summary.paidUsers());
+        }
+        public String lycheePerAiUserText(BehaviorSummary summary) {
+            return "%.2f".formatted(safeRatio(summary == null ? 0L : summary.lycheeConsumed(), summary == null ? 0L : summary.aiUsers()));
+        }
+        public String toolRevenueYuan() { return formatCents(toolRevenueCents); }
+        public String avgToolRevenueYuan() { return formatCents(avgToolRevenueCents); }
+        public String creatorWorkRevenueYuan() { return formatCents(creatorWorkRevenueCents); }
+        public String avgCreatorWorkRevenueYuan() { return formatCents(avgCreatorWorkRevenueCents); }
     }
 
     public record ConversionMetric(
@@ -4038,6 +4344,39 @@ public class AdminDataService {
         public String exposureWidthStyle(long max) { return widthStyle(exposures, max); }
         public String runWidthStyle(long max) { return widthStyle(runs, max); }
         public String lycheeWidthStyle(long max) { return widthStyle(lycheeConsumed, max); }
+        public long estimatedRevenueCents() { return lycheeConsumed; }
+        public String estimatedRevenueYuan() { return formatCents(estimatedRevenueCents()); }
+        public String avgRunRevenueYuan() { return formatCents(safeDivideCents(estimatedRevenueCents(), runs)); }
+    }
+
+    public record CreatorWorkRevenueRow(
+            String toolPublicId,
+            String toolTitle,
+            long creatorUserId,
+            String creatorPhone,
+            String creatorNickname,
+            long usageCount,
+            long grossLycheeAmount,
+            long grossRevenueCents,
+            long platformCostCents,
+            long profitCents,
+            long creatorAmountCents
+    ) {
+        public String creatorLabel() {
+            if (creatorNickname != null && !creatorNickname.isBlank()) {
+                return creatorNickname;
+            }
+            if (creatorPhone != null && !creatorPhone.isBlank()) {
+                return creatorPhone;
+            }
+            return "用户 #" + creatorUserId;
+        }
+        public String grossRevenueYuan() { return formatCents(grossRevenueCents); }
+        public String platformCostYuan() { return formatCents(platformCostCents); }
+        public String profitYuan() { return formatCents(profitCents); }
+        public String creatorAmountYuan() { return formatCents(creatorAmountCents); }
+        public String avgUsageRevenueYuan() { return formatCents(safeDivideCents(grossRevenueCents, usageCount)); }
+        public String revenueWidthStyle(long max) { return widthStyle(grossRevenueCents, max); }
     }
 
     public record ToolDiagnosticRow(
@@ -4549,6 +4888,16 @@ public class AdminDataService {
         if (rows != null) {
             for (TopBehaviorObjectRow row : rows) {
                 max = Math.max(max, row.lycheeConsumed());
+            }
+        }
+        return max;
+    }
+
+    private static long maxCreatorWorkRevenueCents(List<CreatorWorkRevenueRow> rows) {
+        long max = 0L;
+        if (rows != null) {
+            for (CreatorWorkRevenueRow row : rows) {
+                max = Math.max(max, row.grossRevenueCents());
             }
         }
         return max;
