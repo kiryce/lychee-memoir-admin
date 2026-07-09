@@ -10,6 +10,7 @@ logs/
 .env.*
 !.env.example
 runtime.env
+info/
 
 *.pem
 *.key
