@@ -30,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AdminDataService {
 
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_CREATOR_SHARE_BPS = 1_000_000;
     private static final List<String> FEEDBACK_STATUSES = List.of("OPEN", "PROCESSING", "RESOLVED", "CLOSED");
     private static final List<String> POST_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
     private static final List<String> POST_CONTENT_TYPES = List.of("TEXT", "HTML", "AI_TOOL");
@@ -1046,7 +1047,8 @@ public class AdminDataService {
                        (select coalesce(sum(greatest(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)
                             - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100
                         from public.creator_earning_ledger e
-                        where e.creator_user_id = u.id and e.status = 'EARNED') as creator_payable_cents,
+                        where e.creator_user_id = u.id and e.status = 'EARNED'
+                          and coalesce(e.payout_eligible, true) = true) as creator_payable_cents,
                        (select coalesce(sum(case
                             when e.creator_amount_centi_cents is null and e.status = 'PAID' then e.creator_amount_cents::bigint * 100
                             else coalesce(e.paid_creator_amount_centi_cents, 0)
@@ -1232,11 +1234,11 @@ public class AdminDataService {
         int accessFeeShare = accessFeeCreatorShareBps == null ? 5000 : accessFeeCreatorShareBps;
         int unit = costUnitLychee == null ? 270 : costUnitLychee;
         int cost = costCentsPerUnit == null ? 100 : costCentsPerUnit;
-        if (share < 0 || share > 10000) {
-            throw new IllegalArgumentException("创作者分成比例必须在 0% 到 100% 之间");
+        if (share < 0 || share > MAX_CREATOR_SHARE_BPS) {
+            throw new IllegalArgumentException("创作者分成比例必须在 0% 到 10000% 之间");
         }
-        if (accessFeeShare < 0 || accessFeeShare > 10000) {
-            throw new IllegalArgumentException("门槛费创作者分成比例必须在 0% 到 100% 之间");
+        if (accessFeeShare < 0 || accessFeeShare > MAX_CREATOR_SHARE_BPS) {
+            throw new IllegalArgumentException("门槛费创作者分成比例必须在 0% 到 10000% 之间");
         }
         if (unit <= 0) {
             throw new IllegalArgumentException("成本灵感单位必须大于 0");
@@ -1269,7 +1271,7 @@ public class AdminDataService {
                     coalesce(sum(coalesce(platform_cost_centi_cents, platform_cost_cents::bigint * 100)), 0) / 100 as platform_cost_cents,
                     coalesce(sum(coalesce(profit_centi_cents, profit_cents::bigint * 100)), 0) / 100 as profit_cents,
                     coalesce(sum(coalesce(creator_amount_centi_cents, creator_amount_cents::bigint * 100)), 0) / 100 as creator_amount_cents,
-                    coalesce(sum(case when status = 'EARNED'
+                    coalesce(sum(case when status = 'EARNED' and coalesce(payout_eligible, true) = true
                         then greatest(coalesce(creator_amount_centi_cents, creator_amount_cents::bigint * 100)
                             - coalesce(paid_creator_amount_centi_cents, 0), 0)
                         else 0 end), 0) / 100 as payable_cents,
@@ -1413,6 +1415,8 @@ public class AdminDataService {
                        e.gross_lychee_amount, e.gross_revenue_cents, e.platform_cost_cents,
                        e.profit_cents, e.creator_share_bps, e.creator_amount_cents,
                        coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100) as creator_amount_centi_cents,
+                       (e.creator_user_id = e.consumer_user_id) as self_use,
+                       coalesce(e.payout_eligible, true) as payout_eligible,
                        e.status, e.payout_id, e.earned_at
                 """;
         return queryPage(select, parts, "order by e.earned_at desc, e.id desc", page, size, this::mapCreatorEarningRow);
@@ -1427,7 +1431,7 @@ public class AdminDataService {
                            - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100 as payable_cents
                 from public.creator_earning_ledger e
                 join public.app_user u on u.id = e.creator_user_id
-                where e.status = 'EARNED'
+                where e.status = 'EARNED' and coalesce(e.payout_eligible, true) = true
                 group by e.creator_user_id, u.phone, u.nickname, u.alipay_account, u.alipay_real_name
                 having coalesce(sum(greatest(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)
                     - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100 > 0
@@ -1608,6 +1612,7 @@ public class AdminDataService {
                        coalesce(paid_creator_amount_centi_cents, 0) as paid_centi_cents
                 from public.creator_earning_ledger
                 where creator_user_id = ? and status = 'EARNED'
+                  and coalesce(payout_eligible, true) = true
                 order by earned_at asc, id asc
                 for update
                 """, (rs, rowNum) -> new CreatorPayoutLedgerSeed(
@@ -1662,6 +1667,7 @@ public class AdminDataService {
                     update public.creator_earning_ledger
                     set status = ?, payout_id = ?, paid_creator_amount_centi_cents = ?
                     where id = ? and status = 'EARNED'
+                      and coalesce(payout_eligible, true) = true
                     """, status, payoutId, paidCentiCents, ledger.id());
             remainingPayoutCentiCents -= allocated;
         }
@@ -3139,6 +3145,8 @@ public class AdminDataService {
                 rs.getInt("creator_share_bps"),
                 rs.getInt("creator_amount_cents"),
                 rs.getLong("creator_amount_centi_cents"),
+                rs.getBoolean("self_use"),
+                rs.getBoolean("payout_eligible"),
                 rs.getString("status"),
                 rs.getObject("payout_id", Long.class),
                 rs.getObject("earned_at", LocalDateTime.class)
@@ -4589,6 +4597,8 @@ public class AdminDataService {
             int creatorShareBps,
             int creatorAmountCents,
             long creatorAmountCentiCents,
+            boolean selfUse,
+            boolean payoutEligible,
             String status,
             Long payoutId,
             LocalDateTime earnedAt

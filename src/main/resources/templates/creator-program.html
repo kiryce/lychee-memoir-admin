@@ -26,8 +26,8 @@
         <div class="form-row">
           <div class="field">
             <label>创作者分成 BPS</label>
-            <input name="creator_share_bps" type="number" min="0" max="10000" required th:value="${config.creatorShareBps}">
-            <div class="muted">当前 <span th:text="${config.creatorSharePercent()}">20.00</span>%</div>
+            <input name="creator_share_bps" type="number" min="0" max="1000000" required th:value="${config.creatorShareBps}">
+            <div class="muted">当前 <span th:text="${config.creatorSharePercent()}">20.00</span>%；默认 20% 的 20 倍填 40000 BPS（400%）</div>
           </div>
           <div class="field">
             <label>成本灵感单位</label>
@@ -35,8 +35,8 @@
           </div>
           <div class="field">
             <label>门槛费创作者分成 BPS</label>
-            <input name="access_fee_creator_share_bps" type="number" min="0" max="10000" required th:value="${config.accessFeeCreatorShareBps}">
-            <div class="muted">当前 <span th:text="${config.accessFeeCreatorSharePercent()}">50.00</span>%；只影响新购买</div>
+            <input name="access_fee_creator_share_bps" type="number" min="0" max="1000000" required th:value="${config.accessFeeCreatorShareBps}">
+            <div class="muted">当前 <span th:text="${config.accessFeeCreatorSharePercent()}">50.00</span>%；20 倍收入补贴填 200000 BPS（2000%），只影响新购买</div>
           </div>
           <div class="field">
             <label>单位成本（分）</label>
@@ -122,6 +122,8 @@
           </td>
           <td>
             <span class="badge" th:text="${earning.status}"></span>
+            <div class="muted" th:if="${earning.selfUse and !earning.payoutEligible}">本人使用 / 不可提现</div>
+            <div class="muted" th:if="${earning.selfUse and earning.payoutEligible}">本人使用 / 历史可提现</div>
             <div class="muted" th:if="${earning.payoutId != null}">Payout <span th:text="${earning.payoutId}"></span></div>
           </td>
           <td th:text="${#temporals.format(earning.earnedAt, 'yyyy-MM-dd HH:mm')}"></td>

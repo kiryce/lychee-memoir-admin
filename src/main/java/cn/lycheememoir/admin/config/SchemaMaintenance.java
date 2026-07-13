@@ -276,6 +276,7 @@ public class SchemaMaintenance implements ApplicationRunner {
                     creator_amount_cents integer NOT NULL,
                     creator_amount_centi_cents bigint,
                     paid_creator_amount_centi_cents bigint NOT NULL DEFAULT 0,
+                    payout_eligible boolean NOT NULL DEFAULT true,
                     status varchar(20) NOT NULL DEFAULT 'EARNED',
                     payout_id bigint,
                     earned_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -287,6 +288,7 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS profit_centi_cents bigint");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS creator_amount_centi_cents bigint");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS paid_creator_amount_centi_cents bigint NOT NULL DEFAULT 0");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS payout_eligible boolean NOT NULL DEFAULT true");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ALTER COLUMN ai_usage_ledger_id DROP NOT NULL");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS access_purchase_id bigint");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS earning_type varchar(20) NOT NULL DEFAULT 'USAGE'");
