@@ -34,6 +34,11 @@
             <input name="cost_unit_lychee" type="number" min="1" required th:value="${config.costUnitLychee}">
           </div>
           <div class="field">
+            <label>门槛费创作者分成 BPS</label>
+            <input name="access_fee_creator_share_bps" type="number" min="0" max="10000" required th:value="${config.accessFeeCreatorShareBps}">
+            <div class="muted">当前 <span th:text="${config.accessFeeCreatorSharePercent()}">50.00</span>%；只影响新购买</div>
+          </div>
+          <div class="field">
             <label>单位成本（分）</label>
             <input name="cost_cents_per_unit" type="number" min="0" required th:value="${config.costCentsPerUnit}">
             <div class="muted"><span th:text="${config.costUnitLychee}">270</span> 灵感 = ¥<span th:text="${config.costYuan()}">1.00</span> 成本</div>
@@ -99,8 +104,12 @@
           <td>
             <span th:text="${earning.toolTitleSnapshot ?: '-'}"></span>
             <div class="muted" th:text="${earning.toolPublicId}"></div>
+            <div class="muted" th:text="${earning.workType + ' / ' + earning.earningType}"></div>
           </td>
-          <td th:text="${earning.grossLycheeAmount}"></td>
+          <td>
+            <span th:text="${earning.grossLycheeAmount}"></span>
+            <div class="muted" th:if="${earning.accessPurchaseId != null}">解锁购买 <span th:text="${earning.accessPurchaseId}"></span></div>
+          </td>
           <td>
             <span th:text="${'¥' + earning.grossRevenueYuan()}"></span> /
             <span th:text="${'¥' + earning.platformCostYuan()}"></span> /

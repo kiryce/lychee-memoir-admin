@@ -207,6 +207,26 @@ public class SchemaMaintenance implements ApplicationRunner {
     }
 
     private void ensureCreatorRevenueSchema() {
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.ai_tool_publication ADD COLUMN IF NOT EXISTS access_mode varchar(24) NOT NULL DEFAULT 'USAGE_ONLY'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.ai_tool_publication ADD COLUMN IF NOT EXISTS unlock_price_lychee integer");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.ai_skill_publication ADD COLUMN IF NOT EXISTS access_mode varchar(24) NOT NULL DEFAULT 'USAGE_ONLY'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.ai_skill_publication ADD COLUMN IF NOT EXISTS unlock_price_lychee integer");
+        jdbcTemplate.execute("""
+                DO $$
+                BEGIN
+                    IF to_regclass('public.ai_tool_publication') IS NOT NULL THEN
+                        ALTER TABLE public.ai_tool_publication DROP CONSTRAINT IF EXISTS ck_ai_tool_publication_status;
+                        ALTER TABLE public.ai_tool_publication ADD CONSTRAINT ck_ai_tool_publication_status
+                        CHECK (status = ANY (ARRAY['PUBLISHED','RETIRED','DELETED'])) NOT VALID;
+                    END IF;
+                    IF to_regclass('public.ai_skill_publication') IS NOT NULL THEN
+                        ALTER TABLE public.ai_skill_publication DROP CONSTRAINT IF EXISTS ck_ai_skill_publication_status;
+                        ALTER TABLE public.ai_skill_publication ADD CONSTRAINT ck_ai_skill_publication_status
+                        CHECK (status = ANY (ARRAY['PUBLISHED','RETIRED','DELETED'])) NOT VALID;
+                    END IF;
+                END
+                $$;
+                """);
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS ai_treasure_engineer boolean NOT NULL DEFAULT false");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS creator_enabled_at timestamp");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS alipay_account varchar(128)");
@@ -217,6 +237,7 @@ public class SchemaMaintenance implements ApplicationRunner {
                 CREATE TABLE IF NOT EXISTS public.creator_program_config (
                     id bigint NOT NULL DEFAULT 1,
                     creator_share_bps integer NOT NULL DEFAULT 2000,
+                    access_fee_creator_share_bps integer NOT NULL DEFAULT 5000,
                     cost_unit_lychee integer NOT NULL DEFAULT 270,
                     cost_cents_per_unit integer NOT NULL DEFAULT 100,
                     updated_by varchar(64),
@@ -226,10 +247,11 @@ public class SchemaMaintenance implements ApplicationRunner {
                 )
                 """);
         jdbcTemplate.execute("""
-                INSERT INTO public.creator_program_config(id, creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
-                VALUES (1, 2000, 270, 100, CURRENT_TIMESTAMP)
+                INSERT INTO public.creator_program_config(id, creator_share_bps, access_fee_creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
+                VALUES (1, 2000, 5000, 270, 100, CURRENT_TIMESTAMP)
                 ON CONFLICT (id) DO NOTHING
                 """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_program_config ADD COLUMN IF NOT EXISTS access_fee_creator_share_bps integer NOT NULL DEFAULT 5000");
 
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_earning_ledger_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("""
@@ -239,7 +261,10 @@ public class SchemaMaintenance implements ApplicationRunner {
                     consumer_user_id bigint NOT NULL,
                     tool_public_id varchar(64) NOT NULL,
                     tool_title_snapshot varchar(160),
-                    ai_usage_ledger_id bigint NOT NULL,
+                    ai_usage_ledger_id bigint,
+                    access_purchase_id bigint,
+                    earning_type varchar(20) NOT NULL DEFAULT 'USAGE',
+                    work_type varchar(20) NOT NULL DEFAULT 'AI_TOOL',
                     gross_lychee_amount integer NOT NULL,
                     gross_revenue_cents integer NOT NULL,
                     gross_revenue_centi_cents bigint,
@@ -262,9 +287,42 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS profit_centi_cents bigint");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS creator_amount_centi_cents bigint");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS paid_creator_amount_centi_cents bigint NOT NULL DEFAULT 0");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ALTER COLUMN ai_usage_ledger_id DROP NOT NULL");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS access_purchase_id bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS earning_type varchar(20) NOT NULL DEFAULT 'USAGE'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS work_type varchar(20) NOT NULL DEFAULT 'AI_TOOL'");
         jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_earning_usage ON public.creator_earning_ledger(ai_usage_ledger_id)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_creator_status ON public.creator_earning_ledger(creator_user_id, status, earned_at DESC)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_tool ON public.creator_earning_ledger(tool_public_id, earned_at DESC)");
+
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_access_purchase_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_access_purchase (
+                    id bigint NOT NULL DEFAULT nextval('public.creator_work_access_purchase_id_seq'::regclass),
+                    public_id varchar(64) NOT NULL,
+                    consumer_user_id bigint NOT NULL,
+                    creator_user_id bigint NOT NULL,
+                    work_type varchar(20) NOT NULL,
+                    work_public_id varchar(64) NOT NULL,
+                    work_title_snapshot varchar(160),
+                    request_id varchar(96) NOT NULL,
+                    unlock_price_lychee integer NOT NULL,
+                    creator_share_bps integer NOT NULL,
+                    creator_amount_centi_cents bigint NOT NULL,
+                    daily_lychee_spent integer NOT NULL DEFAULT 0,
+                    monthly_lychee_spent integer NOT NULL DEFAULT 0,
+                    permanent_lychee_spent integer NOT NULL DEFAULT 0,
+                    daily_lychee_date date,
+                    monthly_lychee_expires_at timestamp,
+                    balance_after integer NOT NULL DEFAULT 0,
+                    status varchar(20) NOT NULL DEFAULT 'PAID',
+                    purchased_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT pk_creator_work_access_purchase PRIMARY KEY (id)
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_access_public_id ON public.creator_work_access_purchase(public_id)");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_access_entitlement ON public.creator_work_access_purchase(consumer_user_id, work_type, work_public_id) WHERE status = 'PAID'");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_access_request ON public.creator_work_access_purchase(consumer_user_id, request_id)");
 
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_payout_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("""

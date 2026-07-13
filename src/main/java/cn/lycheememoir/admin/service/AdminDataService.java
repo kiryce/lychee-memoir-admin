@@ -854,11 +854,15 @@ public class AdminDataService {
 
     @Transactional
     public void deletePost(long postId, String actorPhone, HttpServletRequest request) {
-        Long aiToolPublicationId = jdbcTemplate.query("""
-                select ai_tool_publication_id
+        WorkPublicationIds publicationIds = jdbcTemplate.query("""
+                select ai_tool_publication_id, ai_skill_publication_id
                 from public.alumni_post
-                where id = ? and content_type = 'AI_TOOL'
-                """, rs -> rs.next() ? rs.getObject("ai_tool_publication_id", Long.class) : null, postId);
+                where id = ?
+                """, rs -> rs.next()
+                        ? new WorkPublicationIds(
+                                rs.getObject("ai_tool_publication_id", Long.class),
+                                rs.getObject("ai_skill_publication_id", Long.class))
+                        : new WorkPublicationIds(null, null), postId);
         int updated = jdbcTemplate.update("""
                 update public.alumni_post
                 set status = 'DELETED',
@@ -869,12 +873,27 @@ public class AdminDataService {
                 where id = ?
                 """, postId);
         requireUpdated(updated, "帖子不存在");
-        if (aiToolPublicationId != null) {
+        if (publicationIds.aiToolPublicationId() != null) {
             jdbcTemplate.update("""
-                    update public.ai_tool_publication
-                    set status = 'DELETED', updated_at = CURRENT_TIMESTAMP
-                    where id = ?
-                    """, aiToolPublicationId);
+                    update public.ai_tool_publication p
+                    set status = case when exists (
+                            select 1 from public.creator_work_access_purchase x
+                            where x.work_type = 'AI_TOOL' and x.work_public_id = p.public_id and x.status = 'PAID'
+                        ) then 'RETIRED' else 'DELETED' end,
+                        updated_at = CURRENT_TIMESTAMP
+                    where p.id = ?
+                    """, publicationIds.aiToolPublicationId());
+        }
+        if (publicationIds.aiSkillPublicationId() != null) {
+            jdbcTemplate.update("""
+                    update public.ai_skill_publication p
+                    set status = case when exists (
+                            select 1 from public.creator_work_access_purchase x
+                            where x.work_type = 'AI_SKILL' and x.work_public_id = p.public_id and x.status = 'PAID'
+                        ) then 'RETIRED' else 'DELETED' end,
+                        updated_at = CURRENT_TIMESTAMP
+                    where p.id = ?
+                    """, publicationIds.aiSkillPublicationId());
         }
         auditService.record(actorPhone, "DELETE_POST", "post", postId, null, request);
     }
@@ -1019,7 +1038,8 @@ public class AdminDataService {
                        (select count(*) from public.post_like l where l.user_id = u.id) as like_count,
                        (select count(*) from public.user_feedback f where f.user_id = u.id) as feedback_count,
                        (select coalesce(sum(amount), 0) from public.ai_usage_ledger a where a.user_id = u.id and a.status = 'CHARGED') as ai_lychee_spent,
-                       (select coalesce(sum(e.gross_lychee_amount), 0) from public.creator_earning_ledger e where e.creator_user_id = u.id) as creator_gross_lychee,
+                       (select coalesce(sum(case when coalesce(e.earning_type, 'USAGE') = 'USAGE' then e.gross_lychee_amount else 0 end), 0)
+                        from public.creator_earning_ledger e where e.creator_user_id = u.id) as creator_gross_lychee,
                        (select coalesce(sum(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)), 0) / 100
                         from public.creator_earning_ledger e
                         where e.creator_user_id = u.id and e.status <> 'VOIDED') as creator_total_cents,
@@ -1185,12 +1205,13 @@ public class AdminDataService {
     public CreatorProgramConfig creatorProgramConfig() {
         ensureCreatorProgramConfig();
         return jdbcTemplate.queryForObject("""
-                select id, creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_by, updated_at
+                select id, creator_share_bps, access_fee_creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_by, updated_at
                 from public.creator_program_config
                 where id = 1
                 """, (rs, rowNum) -> new CreatorProgramConfig(
                 rs.getLong("id"),
                 rs.getInt("creator_share_bps"),
+                rs.getInt("access_fee_creator_share_bps"),
                 rs.getInt("cost_unit_lychee"),
                 rs.getInt("cost_cents_per_unit"),
                 rs.getString("updated_by"),
@@ -1201,16 +1222,21 @@ public class AdminDataService {
     @Transactional
     public void updateCreatorProgramConfig(
             Integer creatorShareBps,
+            Integer accessFeeCreatorShareBps,
             Integer costUnitLychee,
             Integer costCentsPerUnit,
             String actorPhone,
             HttpServletRequest request
     ) {
         int share = creatorShareBps == null ? 2000 : creatorShareBps;
+        int accessFeeShare = accessFeeCreatorShareBps == null ? 5000 : accessFeeCreatorShareBps;
         int unit = costUnitLychee == null ? 270 : costUnitLychee;
         int cost = costCentsPerUnit == null ? 100 : costCentsPerUnit;
         if (share < 0 || share > 10000) {
             throw new IllegalArgumentException("创作者分成比例必须在 0% 到 100% 之间");
+        }
+        if (accessFeeShare < 0 || accessFeeShare > 10000) {
+            throw new IllegalArgumentException("门槛费创作者分成比例必须在 0% 到 100% 之间");
         }
         if (unit <= 0) {
             throw new IllegalArgumentException("成本灵感单位必须大于 0");
@@ -1222,21 +1248,23 @@ public class AdminDataService {
         jdbcTemplate.update("""
                 update public.creator_program_config
                 set creator_share_bps = ?,
+                    access_fee_creator_share_bps = ?,
                     cost_unit_lychee = ?,
                     cost_cents_per_unit = ?,
                     updated_by = ?,
                     updated_at = CURRENT_TIMESTAMP
                 where id = 1
-                """, share, unit, cost, actorPhone);
+                """, share, accessFeeShare, unit, cost, actorPhone);
         auditService.record(actorPhone, "UPDATE_CREATOR_PROGRAM_CONFIG", "creator_program_config", 1L,
-                "creatorShareBps=%d; costUnitLychee=%d; costCentsPerUnit=%d".formatted(share, unit, cost), request);
+                "creatorShareBps=%d; accessFeeCreatorShareBps=%d; costUnitLychee=%d; costCentsPerUnit=%d"
+                        .formatted(share, accessFeeShare, unit, cost), request);
     }
 
     public CreatorRevenueSummary creatorRevenueSummary() {
         return jdbcTemplate.queryForObject("""
                 select
                     (select count(*) from public.app_user where coalesce(ai_treasure_engineer, false) = true and deleted_at is null) as creator_count,
-                    coalesce(sum(gross_lychee_amount), 0) as gross_lychee_amount,
+                    coalesce(sum(case when coalesce(earning_type, 'USAGE') = 'USAGE' then gross_lychee_amount else 0 end), 0) as gross_lychee_amount,
                     coalesce(sum(coalesce(gross_revenue_centi_cents, gross_revenue_cents::bigint * 100)), 0) / 100 as gross_revenue_cents,
                     coalesce(sum(coalesce(platform_cost_centi_cents, platform_cost_cents::bigint * 100)), 0) / 100 as platform_cost_cents,
                     coalesce(sum(coalesce(profit_centi_cents, profit_cents::bigint * 100)), 0) / 100 as profit_cents,
@@ -1381,6 +1409,7 @@ public class AdminDataService {
                 select e.id, e.creator_user_id, cu.phone as creator_phone, cu.nickname as creator_nickname,
                        e.consumer_user_id, uu.phone as consumer_phone, uu.nickname as consumer_nickname,
                        e.tool_public_id, e.tool_title_snapshot, e.ai_usage_ledger_id,
+                       e.access_purchase_id, e.earning_type, e.work_type,
                        e.gross_lychee_amount, e.gross_revenue_cents, e.platform_cost_cents,
                        e.profit_cents, e.creator_share_bps, e.creator_amount_cents,
                        coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100) as creator_amount_centi_cents,
@@ -3099,7 +3128,10 @@ public class AdminDataService {
                 rs.getString("consumer_nickname"),
                 rs.getString("tool_public_id"),
                 rs.getString("tool_title_snapshot"),
-                rs.getLong("ai_usage_ledger_id"),
+                rs.getObject("ai_usage_ledger_id", Long.class),
+                rs.getObject("access_purchase_id", Long.class),
+                rs.getString("earning_type"),
+                rs.getString("work_type"),
                 rs.getInt("gross_lychee_amount"),
                 rs.getInt("gross_revenue_cents"),
                 rs.getInt("platform_cost_cents"),
@@ -3534,8 +3566,8 @@ public class AdminDataService {
 
     private void ensureCreatorProgramConfig() {
         jdbcTemplate.update("""
-                insert into public.creator_program_config(id, creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
-                values (1, 2000, 270, 100, CURRENT_TIMESTAMP)
+                insert into public.creator_program_config(id, creator_share_bps, access_fee_creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
+                values (1, 2000, 5000, 270, 100, CURRENT_TIMESTAMP)
                 on conflict (id) do nothing
                 """);
     }
@@ -4496,6 +4528,7 @@ public class AdminDataService {
     public record CreatorProgramConfig(
             long id,
             int creatorShareBps,
+            int accessFeeCreatorShareBps,
             int costUnitLychee,
             int costCentsPerUnit,
             String updatedBy,
@@ -4505,9 +4538,16 @@ public class AdminDataService {
             return "%.2f".formatted(creatorShareBps / 100.0);
         }
 
+        public String accessFeeCreatorSharePercent() {
+            return "%.2f".formatted(accessFeeCreatorShareBps / 100.0);
+        }
+
         public String costYuan() {
             return formatCents(costCentsPerUnit);
         }
+    }
+
+    private record WorkPublicationIds(Long aiToolPublicationId, Long aiSkillPublicationId) {
     }
 
     public record CreatorRevenueSummary(
@@ -4538,7 +4578,10 @@ public class AdminDataService {
             String consumerNickname,
             String toolPublicId,
             String toolTitleSnapshot,
-            long aiUsageLedgerId,
+            Long aiUsageLedgerId,
+            Long accessPurchaseId,
+            String earningType,
+            String workType,
             int grossLycheeAmount,
             int grossRevenueCents,
             int platformCostCents,

@@ -54,6 +54,7 @@ public class AdminCreatorApiController {
     ) {
         dataService.updateCreatorProgramConfig(
                 body.creatorShareBps(),
+                body.accessFeeCreatorShareBps(),
                 body.costUnitLychee(),
                 body.costCentsPerUnit(),
                 adminPhone(principal),
@@ -200,6 +201,7 @@ public class AdminCreatorApiController {
 
     public record CreatorProgramConfigRequest(
             Integer creatorShareBps,
+            Integer accessFeeCreatorShareBps,
             Integer costUnitLychee,
             Integer costCentsPerUnit
     ) {
