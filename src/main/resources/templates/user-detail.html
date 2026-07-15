@@ -38,6 +38,7 @@
       <div class="stat">反馈<strong th:text="${user.feedbackCount}">0</strong></div>
       <div class="stat">总荔枝<strong th:text="${user.lycheeCount}">0</strong></div>
       <div class="stat">永久荔枝<strong th:text="${user.permanentLycheeCount}">0</strong></div>
+      <div class="stat">会员月度荔枝<strong th:text="${user.monthlyLycheeCount}">0</strong></div>
       <div class="stat">今日荔枝<strong th:text="${user.dailyLycheeCount}">0</strong></div>
       <div class="stat">AI 已扣荔枝<strong th:text="${user.aiLycheeSpent}">0</strong></div>
       <div class="stat">创作者收益<strong th:text="${'¥' + user.creatorTotalYuan()}">¥0.00</strong></div>
@@ -56,6 +57,7 @@
       <p>支付宝实名：<span th:text="${user.alipayRealName ?: '-'}"></span></p>
       <p>支付宝更新时间：<span th:text="${user.alipayUpdatedAt == null ? '-' : #temporals.format(user.alipayUpdatedAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
       <p>Token 版本：<span th:text="${user.tokenVersion}"></span></p>
+      <p>会员月度荔枝到期时间：<span th:text="${user.monthlyLycheeExpiresAt == null ? '-' : #temporals.format(user.monthlyLycheeExpiresAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
       <p>今日荔枝日期：<span th:text="${user.dailyLycheeDate == null ? '-' : #temporals.format(user.dailyLycheeDate, 'yyyy-MM-dd')}"></span></p>
       <p>最近登录：<span th:text="${user.lastLoginAt == null ? '-' : #temporals.format(user.lastLoginAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
       <p>创建时间：<span th:text="${#temporals.format(user.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>

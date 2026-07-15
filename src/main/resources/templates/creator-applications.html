@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('创作者申请审核')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('创作者申请审核')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+
+    <form class="filters" th:action="@{/creator-applications}" method="get">
+      <select name="status">
+        <option value="" th:selected="${status == null or status == ''}">全部状态</option>
+        <option value="PENDING" th:selected="${status == 'PENDING'}">待审核</option>
+        <option value="APPROVED" th:selected="${status == 'APPROVED'}">已通过</option>
+        <option value="REJECTED" th:selected="${status == 'REJECTED'}">已拒绝</option>
+      </select>
+      <input name="user_id" type="number" min="1" placeholder="用户 ID" th:value="${userId}">
+      <input name="keyword" placeholder="昵称、手机号、微信号、申请原因" th:value="${keyword}">
+      <button type="submit">筛选</button>
+      <a class="button secondary" th:href="@{/creator-applications(status='PENDING')}">查看待审核</a>
+    </form>
+
+    <section class="card">
+      <div class="actions">
+        <strong>申请记录</strong>
+        <span class="muted">当前筛选共 <span th:text="${applications.total}">0</span> 条</span>
+      </div>
+    </section>
+
+    <table>
+      <thead>
+      <tr><th>ID</th><th>申请用户</th><th>微信号</th><th>申请原因</th><th>状态</th><th>提交时间</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+      <tr th:each="item : ${applications.items}">
+        <td th:text="${item.id}"></td>
+        <td>
+          <a th:href="@{/users/{id}(id=${item.userId})}" th:text="${item.userNickname ?: item.userPhone}"></a>
+          <div class="muted">用户 ID <span th:text="${item.userId}"></span></div>
+          <span class="badge approved" th:if="${item.aiTreasureEngineer}">已是创作者</span>
+        </td>
+        <td th:text="${item.wechatId}"></td>
+        <td th:text="${#strings.abbreviate(item.reason, 120)}"></td>
+        <td><span th:class="'badge ' + ${#strings.toLowerCase(item.status)}" th:text="${item.status}"></span></td>
+        <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td><a class="button secondary" th:href="@{/creator-applications/{id}(id=${item.id})}" th:text="${item.status == 'PENDING' ? '审核' : '查看'}"></a></td>
+      </tr>
+      <tr th:if="${#lists.isEmpty(applications.items)}">
+        <td colspan="7" class="muted">当前筛选条件下没有创作者申请</td>
+      </tr>
+      </tbody>
+    </table>
+
+    <div class="pagination">
+      <span class="muted">共 <span th:text="${applications.total}">0</span> 条，第 <span th:text="${applications.page + 1}">1</span> / <span th:text="${applications.totalPages}">1</span> 页</span>
+      <a class="button secondary" th:if="${applications.page > 0}"
+         th:href="@{/creator-applications(status=${status},user_id=${userId},keyword=${keyword},page=${applications.page - 1},size=${applications.size})}">上一页</a>
+      <a class="button secondary" th:if="${applications.page + 1 < applications.totalPages}"
+         th:href="@{/creator-applications(status=${status},user_id=${userId},keyword=${keyword},page=${applications.page + 1},size=${applications.size})}">下一页</a>
+    </div>
+  </main>
+</div>
+</body>
+</html>

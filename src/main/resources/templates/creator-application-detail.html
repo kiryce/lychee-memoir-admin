@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('创作者申请详情')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('创作者申请详情')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+
+    <section class="card">
+      <div class="actions">
+        <a class="button secondary" th:href="@{/creator-applications(status='PENDING')}">返回申请列表</a>
+        <a class="button secondary" th:href="@{/users/{id}(id=${application.userId})}">查看用户详情</a>
+        <span th:class="'badge ' + ${#strings.toLowerCase(application.status)}" th:text="${application.status}"></span>
+        <span class="badge approved" th:if="${application.aiTreasureEngineer}">当前已是创作者</span>
+      </div>
+    </section>
+
+    <section class="detail-grid">
+      <div class="card">
+        <h2>申请信息</h2>
+        <p>申请 ID：<span th:text="${application.id}"></span></p>
+        <p>申请用户：<a th:href="@{/users/{id}(id=${application.userId})}" th:text="${application.userNickname ?: application.userPhone}"></a></p>
+        <p>用户 ID：<span th:text="${application.userId}"></span></p>
+        <p>手机号：<span th:text="${application.userPhone ?: '-'}"></span></p>
+        <p>微信号：<strong th:text="${application.wechatId}"></strong></p>
+        <p>提交时间：<span th:text="${#temporals.format(application.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
+        <h3>申请原因</h3>
+        <div class="pre" th:text="${application.reason}"></div>
+      </div>
+
+      <div class="card" th:if="${application.status == 'PENDING'}">
+        <h2>审核操作</h2>
+        <form th:action="@{/creator-applications/{id}/approve(id=${application.id})}" method="post" onsubmit="return confirm('确认通过该申请并授予创作者身份吗？')">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <label>通过备注（选填）</label>
+          <textarea name="review_note" maxlength="500" placeholder="可记录签约信息或审核依据"></textarea>
+          <button type="submit">通过并设为创作者</button>
+        </form>
+        <hr>
+        <form th:action="@{/creator-applications/{id}/reject(id=${application.id})}" method="post" onsubmit="return confirm('确认拒绝该创作者申请吗？')">
+          <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+          <label>拒绝原因</label>
+          <textarea name="review_note" maxlength="500" required placeholder="填写拒绝原因，便于后续复核"></textarea>
+          <button class="danger" type="submit">拒绝申请</button>
+        </form>
+      </div>
+
+      <div class="card" th:if="${application.status != 'PENDING'}">
+        <h2>审核结果</h2>
+        <p>状态：<span th:class="'badge ' + ${#strings.toLowerCase(application.status)}" th:text="${application.status}"></span></p>
+        <p>审核人：<span th:text="${application.reviewedBy ?: '-'}"></span></p>
+        <p>审核时间：<span th:text="${application.reviewedAt == null ? '-' : #temporals.format(application.reviewedAt, 'yyyy-MM-dd HH:mm:ss')}"></span></p>
+        <h3>审核备注</h3>
+        <div class="pre" th:text="${application.reviewNote ?: '无'}"></div>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

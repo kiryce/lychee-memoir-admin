@@ -34,7 +34,9 @@
         <td>
           <strong th:text="${user.lycheeCount}">0</strong>
           <div class="muted">
-            永久 <span th:text="${user.permanentLycheeCount}">0</span> / 今日 <span th:text="${user.dailyLycheeCount}">0</span>
+            永久 <span th:text="${user.permanentLycheeCount}">0</span> /
+            月度 <span th:text="${user.monthlyLycheeCount}">0</span> /
+            今日 <span th:text="${user.dailyLycheeCount}">0</span>
           </div>
         </td>
         <td><span th:text="${user.postCount}"></span> 帖 / <span th:text="${user.commentCount}"></span> 评 / <span th:text="${user.likeCount}"></span> 赞 / <span th:text="${user.feedbackCount}"></span> 反馈</td>

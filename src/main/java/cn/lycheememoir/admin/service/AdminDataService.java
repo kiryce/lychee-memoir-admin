@@ -1006,9 +1006,12 @@ public class AdminDataService {
         String select = """
                 select u.id, u.phone, u.nickname, u.avatar_url,
                        coalesce(u.permanent_lychee_count, u.lychee_count) as permanent_lychee_count,
+                       case when u.monthly_lychee_expires_at > CURRENT_TIMESTAMP then coalesce(u.monthly_lychee_count, 0) else 0 end as monthly_lychee_count,
+                       u.monthly_lychee_expires_at,
                        case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as daily_lychee_count,
                        case when u.daily_lychee_date = CURRENT_DATE then u.daily_lychee_date else null end as daily_lychee_date,
                        coalesce(u.permanent_lychee_count, u.lychee_count)
+                           + case when u.monthly_lychee_expires_at > CURRENT_TIMESTAMP then coalesce(u.monthly_lychee_count, 0) else 0 end
                            + case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as lychee_count,
                        coalesce(u.ai_treasure_engineer, false) as ai_treasure_engineer,
                        u.creator_enabled_at, u.alipay_account, u.alipay_real_name, u.alipay_updated_at,
@@ -1026,9 +1029,12 @@ public class AdminDataService {
         return jdbcTemplate.queryForObject("""
                 select u.id, u.phone, u.nickname, u.avatar_url,
                        coalesce(u.permanent_lychee_count, u.lychee_count) as permanent_lychee_count,
+                       case when u.monthly_lychee_expires_at > CURRENT_TIMESTAMP then coalesce(u.monthly_lychee_count, 0) else 0 end as monthly_lychee_count,
+                       u.monthly_lychee_expires_at,
                        case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as daily_lychee_count,
                        case when u.daily_lychee_date = CURRENT_DATE then u.daily_lychee_date else null end as daily_lychee_date,
                        coalesce(u.permanent_lychee_count, u.lychee_count)
+                           + case when u.monthly_lychee_expires_at > CURRENT_TIMESTAMP then coalesce(u.monthly_lychee_count, 0) else 0 end
                            + case when u.daily_lychee_date = CURRENT_DATE then coalesce(u.daily_lychee_count, 0) else 0 end as lychee_count,
                        coalesce(u.ai_treasure_engineer, false) as ai_treasure_engineer,
                        u.creator_enabled_at, u.alipay_account, u.alipay_real_name, u.alipay_updated_at,
@@ -1127,6 +1133,7 @@ public class AdminDataService {
         UserBalance balance = jdbcTemplate.query("""
                 select id, phone,
                        coalesce(permanent_lychee_count, lychee_count) as permanent_lychee_count,
+                       case when monthly_lychee_expires_at > CURRENT_TIMESTAMP then coalesce(monthly_lychee_count, 0) else 0 end as monthly_lychee_count,
                        coalesce(daily_lychee_count, 0) as daily_lychee_count,
                        daily_lychee_date,
                        lychee_count
@@ -1141,6 +1148,7 @@ public class AdminDataService {
                     rs.getLong("id"),
                     rs.getString("phone"),
                     rs.getInt("permanent_lychee_count"),
+                    rs.getInt("monthly_lychee_count"),
                     rs.getInt("daily_lychee_count"),
                     rs.getObject("daily_lychee_date", LocalDate.class),
                     rs.getInt("lychee_count")
@@ -1148,8 +1156,9 @@ public class AdminDataService {
         }, userId);
         LocalDate today = LocalDate.now();
         int beforePermanent = balance.permanentLycheeCount();
+        int monthly = balance.monthlyLycheeCount();
         int beforeDaily = today.equals(balance.dailyLycheeDate()) ? balance.dailyLycheeCount() : 0;
-        int beforeTotal = beforePermanent + beforeDaily;
+        int beforeTotal = beforePermanent + monthly + beforeDaily;
         int afterPermanent = beforePermanent + permanentDeltaValue;
         int afterDaily = beforeDaily + dailyDeltaValue;
         if (afterPermanent < 0) {
@@ -1159,7 +1168,7 @@ public class AdminDataService {
             throw new IllegalArgumentException("调整后今日荔枝不能小于 0");
         }
         int totalDelta = permanentDeltaValue + dailyDeltaValue;
-        int after = afterPermanent + afterDaily;
+        int after = afterPermanent + monthly + afterDaily;
         if (after < 0) {
             throw new IllegalArgumentException("调整后总荔枝余额不能小于 0");
         }
@@ -1172,9 +1181,9 @@ public class AdminDataService {
                     updated_at = CURRENT_TIMESTAMP
                 where id = ?
                 """, afterPermanent, afterDaily, afterDaily > 0 ? today : null, after, userId);
-        String description = "%s；永久荔枝 %d -> %d (%+d)，今日荔枝 %d -> %d (%+d)"
+        String description = "%s；永久荔枝 %d -> %d (%+d)，会员月度荔枝 %d（保持不变），今日荔枝 %d -> %d (%+d)"
                 .formatted(limit(reason.trim(), 360), beforePermanent, afterPermanent, permanentDeltaValue,
-                        beforeDaily, afterDaily, dailyDeltaValue);
+                        monthly, beforeDaily, afterDaily, dailyDeltaValue);
         jdbcTemplate.update("""
                 insert into public.lychee_ledger(
                     user_id, type, amount, balance_after, source_type, source_id, description, created_at
@@ -1182,9 +1191,10 @@ public class AdminDataService {
                 values (?, 'ADMIN_ADJUSTMENT', ?, ?, 'ADMIN_MANUAL', null, ?, CURRENT_TIMESTAMP)
                 """, userId, totalDelta, after, limit(description, 500));
         auditService.record(actorPhone, "ADJUST_LYCHEE", "user", userId,
-                "phone=%s; permanent=%d->%d (%+d); daily=%d->%d (%+d); total=%d->%d (%+d); reason=%s".formatted(
+                "phone=%s; permanent=%d->%d (%+d); monthly=%d (unchanged); daily=%d->%d (%+d); total=%d->%d (%+d); reason=%s".formatted(
                         balance.phone(),
                         beforePermanent, afterPermanent, permanentDeltaValue,
+                        monthly,
                         beforeDaily, afterDaily, dailyDeltaValue,
                         beforeTotal, after, totalDelta,
                         limit(reason.trim(), 200)),
@@ -2924,6 +2934,8 @@ public class AdminDataService {
                 rs.getString("avatar_url"),
                 rs.getInt("lychee_count"),
                 rs.getInt("permanent_lychee_count"),
+                rs.getInt("monthly_lychee_count"),
+                rs.getObject("monthly_lychee_expires_at", LocalDateTime.class),
                 rs.getInt("daily_lychee_count"),
                 rs.getObject("daily_lychee_date", LocalDate.class),
                 rs.getBoolean("ai_treasure_engineer"),
@@ -4096,6 +4108,8 @@ public class AdminDataService {
             String avatarUrl,
             int lycheeCount,
             int permanentLycheeCount,
+            int monthlyLycheeCount,
+            LocalDateTime monthlyLycheeExpiresAt,
             int dailyLycheeCount,
             LocalDate dailyLycheeDate,
             boolean aiTreasureEngineer,
@@ -4143,6 +4157,8 @@ public class AdminDataService {
         public String avatarUrl() { return user.avatarUrl(); }
         public int lycheeCount() { return user.lycheeCount(); }
         public int permanentLycheeCount() { return user.permanentLycheeCount(); }
+        public int monthlyLycheeCount() { return user.monthlyLycheeCount(); }
+        public LocalDateTime monthlyLycheeExpiresAt() { return user.monthlyLycheeExpiresAt(); }
         public int dailyLycheeCount() { return user.dailyLycheeCount(); }
         public LocalDate dailyLycheeDate() { return user.dailyLycheeDate(); }
         public boolean aiTreasureEngineer() { return user.aiTreasureEngineer(); }
@@ -4778,6 +4794,7 @@ public class AdminDataService {
             long id,
             String phone,
             int permanentLycheeCount,
+            int monthlyLycheeCount,
             int dailyLycheeCount,
             LocalDate dailyLycheeDate,
             int lycheeCount

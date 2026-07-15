@@ -219,6 +219,63 @@ public class AdminPageController {
                 "/users/" + userId);
     }
 
+    @GetMapping("/creator-applications")
+    public String creatorApplications(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "user_id") Long userId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        String resolvedStatus = status == null ? "PENDING" : status;
+        model.addAttribute("pageTitle", "创作者申请审核");
+        model.addAttribute("applications", dataService.creatorApplications(resolvedStatus, userId, keyword, page, size));
+        model.addAttribute("status", resolvedStatus);
+        model.addAttribute("userId", userId);
+        model.addAttribute("keyword", keyword);
+        return "creator-applications";
+    }
+
+    @GetMapping("/creator-applications/{id}")
+    public String creatorApplicationDetail(@PathVariable long id, Model model) {
+        model.addAttribute("pageTitle", "创作者申请详情");
+        model.addAttribute("application", dataService.creatorApplication(id));
+        return "creator-application-detail";
+    }
+
+    @PostMapping("/creator-applications/{id}/approve")
+    public String approveCreatorApplication(
+            @PathVariable long id,
+            @RequestParam(required = false, name = "review_note") String reviewNote,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.approveCreatorApplication(id, reviewNote, adminPhone(principal), request),
+                "创作者申请已通过，用户已获得创作者身份",
+                "/creator-applications/" + id);
+    }
+
+    @PostMapping("/creator-applications/{id}/reject")
+    public String rejectCreatorApplication(
+            @PathVariable long id,
+            @RequestParam(name = "review_note") String reviewNote,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        if (reviewNote == null || reviewNote.isBlank()) {
+            ra.addFlashAttribute("error", "拒绝申请时必须填写原因");
+            return "redirect:/creator-applications/" + id;
+        }
+        return action(ra,
+                () -> dataService.rejectCreatorApplication(id, reviewNote, adminPhone(principal), request),
+                "创作者申请已拒绝",
+                "/creator-applications/" + id);
+    }
+
     @GetMapping("/feedback")
     public String feedback(
             @RequestParam(required = false) String status,
