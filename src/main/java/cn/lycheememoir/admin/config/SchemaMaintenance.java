@@ -258,11 +258,13 @@ public class SchemaMaintenance implements ApplicationRunner {
                 CREATE TABLE IF NOT EXISTS public.creator_earning_ledger (
                     id bigint NOT NULL DEFAULT nextval('public.creator_earning_ledger_id_seq'::regclass),
                     creator_user_id bigint NOT NULL,
-                    consumer_user_id bigint NOT NULL,
+                    consumer_user_id bigint,
                     tool_public_id varchar(64) NOT NULL,
                     tool_title_snapshot varchar(160),
                     ai_usage_ledger_id bigint,
                     access_purchase_id bigint,
+                    subsidy_reference varchar(96),
+                    subsidy_note varchar(500),
                     earning_type varchar(20) NOT NULL DEFAULT 'USAGE',
                     work_type varchar(20) NOT NULL DEFAULT 'AI_TOOL',
                     gross_lychee_amount integer NOT NULL,
@@ -289,11 +291,15 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS creator_amount_centi_cents bigint");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS paid_creator_amount_centi_cents bigint NOT NULL DEFAULT 0");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS payout_eligible boolean NOT NULL DEFAULT true");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ALTER COLUMN consumer_user_id DROP NOT NULL");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ALTER COLUMN ai_usage_ledger_id DROP NOT NULL");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS access_purchase_id bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS subsidy_reference varchar(96)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS subsidy_note varchar(500)");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS earning_type varchar(20) NOT NULL DEFAULT 'USAGE'");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_earning_ledger ADD COLUMN IF NOT EXISTS work_type varchar(20) NOT NULL DEFAULT 'AI_TOOL'");
         jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_earning_usage ON public.creator_earning_ledger(ai_usage_ledger_id)");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_earning_subsidy_reference ON public.creator_earning_ledger(subsidy_reference) WHERE subsidy_reference IS NOT NULL");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_creator_status ON public.creator_earning_ledger(creator_user_id, status, earned_at DESC)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_earning_tool ON public.creator_earning_ledger(tool_public_id, earned_at DESC)");
 

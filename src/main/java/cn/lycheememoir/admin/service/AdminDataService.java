@@ -1399,7 +1399,7 @@ public class AdminDataService {
         SqlParts parts = new SqlParts("""
                 from public.creator_earning_ledger e
                 join public.app_user cu on cu.id = e.creator_user_id
-                join public.app_user uu on uu.id = e.consumer_user_id
+                left join public.app_user uu on uu.id = e.consumer_user_id
                 where 1 = 1
                 """);
         if (creatorUserId != null) {
@@ -1413,15 +1413,16 @@ public class AdminDataService {
             parts.add("""
                     and (
                         cu.phone ilike ? or cu.nickname ilike ? or uu.phone ilike ? or uu.nickname ilike ?
-                        or e.tool_public_id ilike ? or e.tool_title_snapshot ilike ? or cast(e.id as text) = ?
+                        or e.tool_public_id ilike ? or e.tool_title_snapshot ilike ?
+                        or e.subsidy_reference ilike ? or e.subsidy_note ilike ? or cast(e.id as text) = ?
                     )
-                    """, like, like, like, like, like, like, keyword.trim());
+                    """, like, like, like, like, like, like, like, like, keyword.trim());
         }
         String select = """
                 select e.id, e.creator_user_id, cu.phone as creator_phone, cu.nickname as creator_nickname,
                        e.consumer_user_id, uu.phone as consumer_phone, uu.nickname as consumer_nickname,
                        e.tool_public_id, e.tool_title_snapshot, e.ai_usage_ledger_id,
-                       e.access_purchase_id, e.earning_type, e.work_type,
+                       e.access_purchase_id, e.subsidy_reference, e.subsidy_note, e.earning_type, e.work_type,
                        e.gross_lychee_amount, e.gross_revenue_cents, e.platform_cost_cents,
                        e.profit_cents, e.creator_share_bps, e.creator_amount_cents,
                        coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100) as creator_amount_centi_cents,
@@ -3141,13 +3142,15 @@ public class AdminDataService {
                 rs.getLong("creator_user_id"),
                 rs.getString("creator_phone"),
                 rs.getString("creator_nickname"),
-                rs.getLong("consumer_user_id"),
+                rs.getObject("consumer_user_id", Long.class),
                 rs.getString("consumer_phone"),
                 rs.getString("consumer_nickname"),
                 rs.getString("tool_public_id"),
                 rs.getString("tool_title_snapshot"),
                 rs.getObject("ai_usage_ledger_id", Long.class),
                 rs.getObject("access_purchase_id", Long.class),
+                rs.getString("subsidy_reference"),
+                rs.getString("subsidy_note"),
                 rs.getString("earning_type"),
                 rs.getString("work_type"),
                 rs.getInt("gross_lychee_amount"),
@@ -4597,13 +4600,15 @@ public class AdminDataService {
             long creatorUserId,
             String creatorPhone,
             String creatorNickname,
-            long consumerUserId,
+            Long consumerUserId,
             String consumerPhone,
             String consumerNickname,
             String toolPublicId,
             String toolTitleSnapshot,
             Long aiUsageLedgerId,
             Long accessPurchaseId,
+            String subsidyReference,
+            String subsidyNote,
             String earningType,
             String workType,
             int grossLycheeAmount,

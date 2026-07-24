@@ -100,7 +100,10 @@
         <tr th:each="earning : ${earnings.items}">
           <td th:text="${earning.id}"></td>
           <td><a th:href="@{/users/{id}(id=${earning.creatorUserId})}" th:text="${earning.creatorNickname ?: earning.creatorPhone}"></a></td>
-          <td><a th:href="@{/users/{id}(id=${earning.consumerUserId})}" th:text="${earning.consumerNickname ?: earning.consumerPhone}"></a></td>
+          <td>
+            <a th:if="${earning.consumerUserId != null}" th:href="@{/users/{id}(id=${earning.consumerUserId})}" th:text="${earning.consumerNickname ?: earning.consumerPhone}"></a>
+            <span th:if="${earning.consumerUserId == null}">平台</span>
+          </td>
           <td>
             <span th:text="${earning.toolTitleSnapshot ?: '-'}"></span>
             <div class="muted" th:text="${earning.toolPublicId}"></div>
@@ -108,7 +111,10 @@
           </td>
           <td>
             <span th:text="${earning.grossLycheeAmount}"></span>
+            <div class="muted" th:if="${earning.earningType == 'PROMOTIONAL_SUBSIDY'}">补贴等价灵感</div>
             <div class="muted" th:if="${earning.accessPurchaseId != null}">解锁购买 <span th:text="${earning.accessPurchaseId}"></span></div>
+            <div class="muted" th:if="${earning.subsidyNote != null}" th:text="${earning.subsidyNote}"></div>
+            <div class="muted" th:if="${earning.subsidyReference != null}" th:text="${earning.subsidyReference}"></div>
           </td>
           <td>
             <span th:text="${'¥' + earning.grossRevenueYuan()}"></span> /
