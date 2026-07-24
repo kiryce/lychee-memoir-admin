@@ -27,5 +27,8 @@ class AdminDataServiceCreatorPayoutEligibilityTests {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(jdbcTemplate).query(sql.capture(), any(RowMapper.class));
         assertThat(sql.getValue()).contains("coalesce(e.payout_eligible, true) = true");
+        assertThat(sql.getValue()).contains("e.earning_type = 'PROMOTIONAL_SUBSIDY'");
+        assertThat(sql.getValue()).contains("as consumed_lychee");
+        assertThat(sql.getValue()).contains("as subsidy_lychee");
     }
 }

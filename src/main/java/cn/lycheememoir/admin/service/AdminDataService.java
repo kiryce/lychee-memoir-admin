@@ -1438,6 +1438,10 @@ public class AdminDataService {
                 select e.creator_user_id, u.phone as creator_phone, u.nickname as creator_nickname,
                        u.alipay_account, u.alipay_real_name,
                        count(*) as ledger_count,
+                       coalesce(sum(case when coalesce(e.earning_type, 'USAGE') = 'USAGE'
+                           then e.gross_lychee_amount else 0 end), 0) as consumed_lychee,
+                       coalesce(sum(case when e.earning_type = 'PROMOTIONAL_SUBSIDY'
+                           then e.gross_lychee_amount else 0 end), 0) as subsidy_lychee,
                        coalesce(sum(greatest(coalesce(e.creator_amount_centi_cents, e.creator_amount_cents::bigint * 100)
                            - coalesce(e.paid_creator_amount_centi_cents, 0), 0)), 0) / 100 as payable_cents
                 from public.creator_earning_ledger e
@@ -1455,6 +1459,8 @@ public class AdminDataService {
                 rs.getString("alipay_account"),
                 rs.getString("alipay_real_name"),
                 rs.getLong("ledger_count"),
+                rs.getLong("consumed_lychee"),
+                rs.getLong("subsidy_lychee"),
                 rs.getLong("payable_cents")
         ));
     }
@@ -4656,6 +4662,8 @@ public class AdminDataService {
             String alipayAccount,
             String alipayRealName,
             long ledgerCount,
+            long consumedLychee,
+            long subsidyLychee,
             long payableCents
     ) {
         public String payableYuan() { return formatCents(payableCents); }
