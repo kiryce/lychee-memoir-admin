@@ -24,17 +24,8 @@ import org.springframework.stereotype.Service;
 public class AdminOssStorageService {
 
     private static final Logger log = LoggerFactory.getLogger(AdminOssStorageService.class);
-    private static final long MAX_ASSET_BYTES = 25L * 1024 * 1024;
     private static final long MAX_ACTIVITY_IMAGE_BYTES = 10L * 1024 * 1024;
     private static final Set<String> ACTIVITY_IMAGE_EXTENSIONS = Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp");
-    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
-            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".bmp", ".svg",
-            ".css", ".js", ".mjs", ".map",
-            ".woff", ".woff2", ".ttf", ".otf", ".eot",
-            ".mp3", ".wav", ".ogg", ".m4a",
-            ".mp4", ".webm", ".mov",
-            ".json"
-    );
     private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(
             Map.entry(".png", "image/png"),
             Map.entry(".jpg", "image/jpeg"),
@@ -69,49 +60,6 @@ public class AdminOssStorageService {
 
     public AdminOssStorageService(AdminProperties properties) {
         this.properties = properties;
-    }
-
-    public StoredAsset uploadWebProjectAsset(byte[] bytes, String originalPath, long authorId) {
-        String extension = extension(originalPath);
-        if (!ALLOWED_EXTENSIONS.contains(extension)) {
-            throw new IllegalArgumentException("不支持上传的网页资源类型：" + originalPath);
-        }
-        if (bytes.length == 0) {
-            throw new IllegalArgumentException("网页资源文件为空：" + originalPath);
-        }
-        if (bytes.length > MAX_ASSET_BYTES) {
-            throw new IllegalArgumentException("网页资源文件超过 25MB：" + originalPath);
-        }
-        LocalDate now = LocalDate.now();
-        String key = "web-projects/%d/%02d/%02d/%d-%s%s".formatted(
-                now.getYear(), now.getMonthValue(), now.getDayOfMonth(), authorId, UUID.randomUUID(), extension);
-        ObjectMetadata metadata = new ObjectMetadata();
-        applyRenderableMetadata(metadata, CONTENT_TYPES.getOrDefault(extension, "application/octet-stream"), bytes.length);
-        try {
-            client().putObject(storage().ossBucketName(), key, new ByteArrayInputStream(bytes), metadata);
-        } catch (OSSException | ClientException ex) {
-            log.error("Admin OSS upload failed. key={}, message={}", key, ex.getMessage(), ex);
-            throw new IllegalStateException("网页资源上传 OSS 失败，请检查 OSS 配置和权限");
-        }
-        return new StoredAsset(key, buildPublicUrl(key));
-    }
-
-    public StoredAsset uploadHtmlCover(byte[] bytes, long postId) {
-        if (bytes == null || bytes.length == 0) {
-            throw new IllegalArgumentException("HTML 封面截图为空");
-        }
-        LocalDate now = LocalDate.now();
-        String key = "html-covers/%d/%02d/%02d/%d-%s.jpg".formatted(
-                now.getYear(), now.getMonthValue(), now.getDayOfMonth(), postId, UUID.randomUUID());
-        ObjectMetadata metadata = new ObjectMetadata();
-        applyRenderableMetadata(metadata, "image/jpeg", bytes.length);
-        try {
-            client().putObject(storage().ossBucketName(), key, new ByteArrayInputStream(bytes), metadata);
-        } catch (OSSException | ClientException ex) {
-            log.error("Admin HTML cover upload failed. key={}, message={}", key, ex.getMessage(), ex);
-            throw new IllegalStateException("HTML 封面截图上传 OSS 失败，请检查 OSS 配置和权限");
-        }
-        return new StoredAsset(key, buildPublicUrl(key));
     }
 
     public StoredAsset uploadActivityImage(byte[] bytes, String originalFilename) {
@@ -153,10 +101,6 @@ public class AdminOssStorageService {
 
     public boolean isManagedUrl(String url) {
         return extractKey(url) != null;
-    }
-
-    public boolean isSupportedAssetPath(String path) {
-        return ALLOWED_EXTENSIONS.contains(extension(path));
     }
 
     @PreDestroy

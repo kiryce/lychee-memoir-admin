@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('AI 作品评分')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('AI 作品评分')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+
+    <section class="stats">
+      <div class="stat">评分作品<strong th:text="${summary.total}">0</strong></div>
+      <div class="stat">已完成<strong th:text="${summary.completed}">0</strong></div>
+      <div class="stat">待评测<strong th:text="${summary.pending}">0</strong></div>
+      <div class="stat">失败<strong th:text="${summary.failed}">0</strong></div>
+      <div class="stat">平均综合分<strong th:text="${summary.averageScoreText()}">0.0</strong></div>
+      <div class="stat">用户评分数<strong th:text="${summary.ratingCount}">0</strong></div>
+    </section>
+
+    <section class="card">
+      <div class="section-heading">
+        <div><h2>评分配置</h2><p class="muted">配置生成新版本，不会静默重算历史报告。</p></div>
+        <span class="badge" th:text="${'配置 v' + config.version}">配置 v1</span>
+      </div>
+      <form th:action="@{/work-scores/config}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <div class="form-row">
+          <div class="field"><label>安全与隐私</label><input name="safety_weight" type="number" min="0" required th:value="${config.safetyWeight}"></div>
+          <div class="field"><label>成本效率</label><input name="cost_weight" type="number" min="0" required th:value="${config.costWeight}"></div>
+          <div class="field"><label>完整与可靠</label><input name="reliability_weight" type="number" min="0" required th:value="${config.reliabilityWeight}"></div>
+          <div class="field"><label>实用价值</label><input name="usefulness_weight" type="number" min="0" required th:value="${config.usefulnessWeight}"></div>
+          <div class="field"><label>易用与清晰</label><input name="usability_weight" type="number" min="0" required th:value="${config.usabilityWeight}"></div>
+          <div class="field"><label>创意与传播</label><input name="originality_weight" type="number" min="0" required th:value="${config.originalityWeight}"></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label>AI 先验评分数</label><input name="ai_prior_count" type="number" min="1" max="100" required th:value="${config.aiPriorCount}"></div>
+          <div class="field"><label>真实成本样本阈值</label><input name="observed_cost_min_samples" type="number" min="1" max="1000" required th:value="${config.observedCostMinSamples}"></div>
+          <div class="field"><label>评测模型</label><input name="model" maxlength="80" required th:value="${config.model}"></div>
+          <div class="field"><label>评分规则版本</label><input name="rubric_version" maxlength="40" required th:value="${config.rubricVersion}"></div>
+        </div>
+        <button type="submit">保存新配置</button>
+        <span class="muted">权重总和 <span th:text="${config.totalWeight()}">100</span>；更新人 <span th:text="${config.updatedBy ?: '-'}"></span></span>
+      </form>
+      <form class="compact-form" th:action="@{/work-scores/rerun-all}" method="post" onsubmit="return confirm('确认按当前配置重新评测所有作品当前版本？')">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <button class="secondary" type="submit">批量重评当前版本</button>
+      </form>
+    </section>
+
+    <form class="filters" th:action="@{/work-scores}" method="get">
+      <select name="status">
+        <option value="">全部状态</option>
+        <option th:each="item : ${T(java.util.List).of('PENDING','RUNNING','COMPLETED','FAILED')}" th:value="${item}" th:text="${item}" th:selected="${item == status}"></option>
+      </select>
+      <select name="work_type">
+        <option value="">全部作品</option>
+        <option value="AI_TOOL" th:selected="${workType == 'AI_TOOL'}">AI 应用</option>
+        <option value="AI_SKILL" th:selected="${workType == 'AI_SKILL'}">AI Skill</option>
+      </select>
+      <input name="keyword" placeholder="作品标题、ID、创作者" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+
+    <section class="card">
+      <h2>评测任务</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>作品</th><th>创作者</th><th>状态</th><th>综合分</th><th>六维评分</th><th>风险 / 成本</th><th>尝试</th><th>时间</th></tr></thead>
+          <tbody>
+          <tr th:each="item : ${reviews.items}">
+            <td><a th:href="@{/work-scores/{id}(id=${item.id})}" th:text="${item.workTitle}"></a><div class="muted" th:text="${item.workType + ' / ' + item.workPublicId}"></div></td>
+            <td><a th:href="@{/users/{id}(id=${item.ownerUserId})}" th:text="${item.ownerDisplay()}"></a></td>
+            <td><span class="badge" th:text="${item.status}"></span><div class="muted" th:if="${item.errorCode != null}" th:text="${item.errorCode}"></div></td>
+            <td><strong th:text="${item.overallText()}">-</strong></td>
+            <td class="muted" th:text="${item.dimensionsText()}"></td>
+            <td><span th:text="${item.riskLevel ?: '-'}"></span><div class="muted" th:text="${item.predictedCostLevel ?: '-'}"></div></td>
+            <td th:text="${item.attemptCount + ' / 3'}"></td>
+            <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+          </tr>
+          <tr th:if="${#lists.isEmpty(reviews.items)}"><td colspan="8" class="muted">暂无评测任务</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div th:replace="~{fragments :: pager(${reviews}, '/work-scores')}"></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

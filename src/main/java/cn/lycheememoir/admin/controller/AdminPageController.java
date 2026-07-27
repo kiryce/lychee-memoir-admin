@@ -65,13 +65,6 @@ public class AdminPageController {
         return "post-detail";
     }
 
-    @GetMapping("/posts/{postId}/html-preview")
-    public String postHtmlPreview(@PathVariable long postId, Model model) {
-        model.addAttribute("pageTitle", "HTML 内容预览");
-        model.addAttribute("post", dataService.postDetail(postId));
-        return "post-html-preview";
-    }
-
     @PostMapping("/posts/{postId}/approve")
     public String approvePost(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra, () -> dataService.approvePost(postId, adminPhone(principal), request), "帖子已通过", "/posts/" + postId);
@@ -113,44 +106,6 @@ public class AdminPageController {
     @PostMapping("/posts/{postId}/delete")
     public String deletePost(@PathVariable long postId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra, () -> dataService.deletePost(postId, adminPhone(principal), request), "帖子已删除", "/posts");
-    }
-
-    @GetMapping("/post-updates")
-    public String postUpdates(
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false, name = "post_id") Long postId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size,
-            Model model
-    ) {
-        model.addAttribute("pageTitle", "帖子更新审核");
-        model.addAttribute("updates", dataService.postUpdates(status, postId, page, size));
-        model.addAttribute("status", status);
-        model.addAttribute("postId", postId);
-        return "post-updates";
-    }
-
-    @GetMapping("/post-updates/{submissionId}")
-    public String postUpdateDetail(@PathVariable long submissionId, Model model) {
-        model.addAttribute("pageTitle", "帖子更新详情");
-        model.addAttribute("update", dataService.postUpdateDetail(submissionId));
-        return "post-update-detail";
-    }
-
-    @PostMapping("/post-updates/{submissionId}/approve")
-    public String approvePostUpdate(@PathVariable long submissionId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
-        return action(ra, () -> dataService.approvePostUpdate(submissionId, adminPhone(principal), request), "帖子更新已通过", "/post-updates/" + submissionId);
-    }
-
-    @PostMapping("/post-updates/{submissionId}/reject")
-    public String rejectPostUpdate(
-            @PathVariable long submissionId,
-            @RequestParam String reason,
-            Principal principal,
-            HttpServletRequest request,
-            RedirectAttributes ra
-    ) {
-        return action(ra, () -> dataService.rejectPostUpdate(submissionId, reason, adminPhone(principal), request), "帖子更新已拒绝", "/post-updates/" + submissionId);
     }
 
     @GetMapping("/users")
@@ -956,6 +911,71 @@ public class AdminPageController {
         model.addAttribute("quickFrom14", today.minusDays(13).toString());
         model.addAttribute("quickFrom30", today.minusDays(29).toString());
         return "analytics";
+    }
+
+    @GetMapping("/work-scores")
+    public String workScores(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "work_type") String workType,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "AI 作品评分");
+        model.addAttribute("config", dataService.workScoreConfig());
+        model.addAttribute("summary", dataService.workScoreSummary());
+        model.addAttribute("reviews", dataService.workScoreReviews(status, workType, keyword, page, size));
+        model.addAttribute("status", status);
+        model.addAttribute("workType", workType);
+        model.addAttribute("keyword", keyword);
+        return "work-scores";
+    }
+
+    @GetMapping("/work-scores/{id}")
+    public String workScoreReview(@PathVariable long id, Model model) {
+        model.addAttribute("pageTitle", "AI 作品评测详情");
+        model.addAttribute("review", dataService.workScoreReview(id));
+        return "work-score-review";
+    }
+
+    @PostMapping("/work-scores/config")
+    public String updateWorkScoreConfig(
+            @RequestParam(name = "safety_weight") int safetyWeight,
+            @RequestParam(name = "cost_weight") int costWeight,
+            @RequestParam(name = "reliability_weight") int reliabilityWeight,
+            @RequestParam(name = "usefulness_weight") int usefulnessWeight,
+            @RequestParam(name = "usability_weight") int usabilityWeight,
+            @RequestParam(name = "originality_weight") int originalityWeight,
+            @RequestParam(name = "ai_prior_count") int aiPriorCount,
+            @RequestParam(name = "observed_cost_min_samples") int observedCostMinSamples,
+            @RequestParam String model,
+            @RequestParam(name = "rubric_version") String rubricVersion,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.updateWorkScoreConfig(safetyWeight, costWeight, reliabilityWeight,
+                        usefulnessWeight, usabilityWeight, originalityWeight, aiPriorCount, observedCostMinSamples,
+                        model, rubricVersion, adminPhone(principal), request),
+                "评分配置已保存，新配置仅用于之后创建或显式重跑的评测", "/work-scores");
+    }
+
+    @PostMapping("/work-scores/{id}/rerun")
+    public String rerunWorkScoreReview(
+            @PathVariable long id,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.rerunWorkScoreReview(id, adminPhone(principal), request),
+                "评测任务已按当前配置重新排队", "/work-scores");
+    }
+
+    @PostMapping("/work-scores/rerun-all")
+    public String rerunAllWorkScores(Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        return action(ra, () -> dataService.rerunAllCurrentWorkScores(adminPhone(principal), request),
+                "当前版本作品已按最新配置批量排队", "/work-scores");
     }
 
     @GetMapping("/creator-program")

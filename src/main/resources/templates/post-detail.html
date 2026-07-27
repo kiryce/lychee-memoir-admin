@@ -114,24 +114,7 @@
           <p th:if="${post.aiToolRenderUrl()}"><a class="button secondary" th:href="${post.aiToolRenderUrl()}" target="_blank" rel="noreferrer">新页面查看 AI 工具</a></p>
           <div th:unless="${post.aiToolRenderUrl()}" class="muted">这个 AI 工具还没有可用的发布入口。</div>
         </div>
-        <div th:if="${post.contentType == 'HTML'}">
-          <iframe id="htmlPreview" class="preview-frame" sandbox="allow-scripts allow-popups"></iframe>
-          <textarea id="htmlBody" hidden th:text="${post.body}"></textarea>
-          <p><a class="button secondary" th:href="@{/posts/{id}/html-preview(id=${post.id})}" target="_blank" rel="noreferrer">新页面查看 HTML</a></p>
-          <div th:if="${!#lists.isEmpty(post.externalScripts)}">
-            <h3>第三方 JS</h3>
-            <div class="pre muted" th:each="script : ${post.externalScripts}" th:text="${script}"></div>
-          </div>
-          <div th:if="${!#lists.isEmpty(post.externalStylesheets)}">
-            <h3>第三方 CSS</h3>
-            <div class="pre muted" th:each="stylesheet : ${post.externalStylesheets}" th:text="${stylesheet}"></div>
-          </div>
-          <div th:if="${!#lists.isEmpty(post.externalAssets)}">
-            <h3>外部资源</h3>
-            <div class="pre muted" th:each="asset : ${post.externalAssets}" th:text="${asset}"></div>
-          </div>
-        </div>
-        <div th:if="${post.contentType != 'HTML' && post.contentType != 'AI_TOOL'}" class="pre" th:text="${post.body}"></div>
+        <div th:if="${post.contentType != 'AI_TOOL'}" class="pre" th:text="${post.body}"></div>
         <h3>纯文本</h3>
         <div class="pre muted" th:text="${post.plainBody}"></div>
       </div>
@@ -143,13 +126,6 @@
   <img id="imagePreviewLarge" alt="帖子图片预览">
 </div>
 <script>
-  const htmlBody = document.getElementById('htmlBody');
-  const frame = document.getElementById('htmlPreview');
-  if (htmlBody && frame) {
-    frame.srcdoc = '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">' +
-      '<style>body{margin:0;padding:16px;overflow-wrap:anywhere;}img{max-width:100%;height:auto;}</style>' +
-      '</head><body>' + htmlBody.value + '</body></html>';
-  }
   const imageModal = document.getElementById('imagePreviewModal');
   const imageLarge = document.getElementById('imagePreviewLarge');
   const imageClose = document.getElementById('imagePreviewClose');

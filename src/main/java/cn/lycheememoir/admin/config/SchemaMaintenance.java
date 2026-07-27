@@ -48,12 +48,96 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.admin_audit_log ADD COLUMN IF NOT EXISTS created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_log_created ON public.admin_audit_log(created_at DESC)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_log_actor_created ON public.admin_audit_log(actor_phone, created_at DESC)");
-        ensureHtmlTemplateColumns();
-        ensurePostUpdateSubmissionSchema();
+        ensurePostModerationColumns();
         ensureCreatorRevenueSchema();
         ensureUserBehaviorEventSchema();
         ensureToolDataSchema();
+        ensureCreatorWorkScoreSchema();
         log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensureCreatorWorkScoreSchema() {
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_ai_review_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_user_rating_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_experience_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_score_config_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_score_config (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_score_config_id_seq'), version integer NOT NULL,
+                    safety_weight integer NOT NULL DEFAULT 25, cost_weight integer NOT NULL DEFAULT 15,
+                    reliability_weight integer NOT NULL DEFAULT 20, usefulness_weight integer NOT NULL DEFAULT 15,
+                    usability_weight integer NOT NULL DEFAULT 10, originality_weight integer NOT NULL DEFAULT 15,
+                    ai_prior_count integer NOT NULL DEFAULT 5, observed_cost_min_samples integer NOT NULL DEFAULT 5,
+                    model varchar(80) NOT NULL DEFAULT 'gpt-5.6-luna', rubric_version varchar(40) NOT NULL DEFAULT 'work-score-v1',
+                    active boolean NOT NULL DEFAULT true, updated_by varchar(120),
+                    created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_score_config_version ON public.creator_work_score_config(version)");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_score_config_active ON public.creator_work_score_config(active) WHERE active");
+        jdbcTemplate.execute("INSERT INTO public.creator_work_score_config(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM public.creator_work_score_config)");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_ai_review (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_ai_review_id_seq'), work_type varchar(24) NOT NULL,
+                    work_public_id varchar(64) NOT NULL, version_public_id varchar(64) NOT NULL, owner_user_id bigint NOT NULL,
+                    status varchar(20) NOT NULL DEFAULT 'PENDING', model varchar(80) NOT NULL, rubric_version varchar(40) NOT NULL,
+                    config_version integer NOT NULL, artifact_hash varchar(64) NOT NULL,
+                    safety_score integer, cost_score integer, reliability_score integer, usefulness_score integer,
+                    usability_score integer, originality_score integer, ai_overall_score numeric(6,2), risk_level varchar(16),
+                    predicted_cost_level varchar(16), typical_token_min integer, typical_token_max integer,
+                    estimated_ai_calls integer, cost_confidence varchar(16), dimension_summaries jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    cost_drivers jsonb NOT NULL DEFAULT '[]'::jsonb, public_summary varchar(2000),
+                    public_flags jsonb NOT NULL DEFAULT '[]'::jsonb, creator_suggestions jsonb NOT NULL DEFAULT '[]'::jsonb,
+                    admin_findings jsonb NOT NULL DEFAULT '[]'::jsonb, extracted_facts jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    attempt_count integer NOT NULL DEFAULT 0, next_attempt_at timestamp NOT NULL DEFAULT now(),
+                    error_code varchar(80), error_message varchar(1000), started_at timestamp, completed_at timestamp,
+                    created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_review_version_config ON public.creator_work_ai_review(work_type, work_public_id, version_public_id, config_version)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_work_review_pending ON public.creator_work_ai_review(status, next_attempt_at, id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_work_review_work ON public.creator_work_ai_review(work_type, work_public_id, created_at DESC)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_work_review_reuse ON public.creator_work_ai_review(work_type, artifact_hash, config_version, status)");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_user_rating (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_user_rating_id_seq'), work_type varchar(24) NOT NULL,
+                    work_public_id varchar(64) NOT NULL, user_id bigint NOT NULL REFERENCES public.app_user(id),
+                    rated_version_public_id varchar(64), stars integer NOT NULL CHECK (stars BETWEEN 1 AND 5),
+                    tags jsonb NOT NULL DEFAULT '[]'::jsonb, created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_rating_user ON public.creator_work_user_rating(work_type, work_public_id, user_id)");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_experience (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_experience_id_seq'), work_type varchar(24) NOT NULL,
+                    work_public_id varchar(64) NOT NULL, user_id bigint NOT NULL REFERENCES public.app_user(id), source varchar(32) NOT NULL,
+                    first_experienced_at timestamp NOT NULL DEFAULT now(), last_experienced_at timestamp NOT NULL DEFAULT now(),
+                    experience_count bigint NOT NULL DEFAULT 1
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_experience_user ON public.creator_work_experience(work_type, work_public_id, user_id)");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_score_snapshot (
+                    work_type varchar(24) NOT NULL, work_public_id varchar(64) NOT NULL, active_version_public_id varchar(64),
+                    current_review_id bigint REFERENCES public.creator_work_ai_review(id), review_status varchar(20) NOT NULL DEFAULT 'PENDING',
+                    safety_score integer, cost_score integer, reliability_score integer, usefulness_score integer,
+                    usability_score integer, originality_score integer, ai_overall_score numeric(6,2), user_average_stars numeric(4,2),
+                    rating_count bigint NOT NULL DEFAULT 0, rating_distribution jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    combined_score numeric(6,2), provisional boolean NOT NULL DEFAULT false, stale boolean NOT NULL DEFAULT false,
+                    risk_level varchar(16), public_summary varchar(2000), predicted_cost_level varchar(16),
+                    typical_token_min integer, typical_token_max integer, estimated_ai_calls integer, cost_confidence varchar(16),
+                    cost_drivers jsonb NOT NULL DEFAULT '[]'::jsonb, dimension_summaries jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    observed_sample_count bigint NOT NULL DEFAULT 0, observed_average_lychee numeric(12,2),
+                    observed_p50_lychee bigint, observed_p90_lychee bigint,
+                    observed_average_tokens numeric(14,2), observed_p50_tokens bigint, observed_p90_tokens bigint,
+                    config_version integer NOT NULL DEFAULT 1,
+                    updated_at timestamp NOT NULL DEFAULT now(), PRIMARY KEY (work_type, work_public_id)
+                )
+                """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_work_score_snapshot ADD COLUMN IF NOT EXISTS observed_average_tokens numeric(14,2)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_work_score_snapshot ADD COLUMN IF NOT EXISTS observed_p50_tokens bigint");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_work_score_snapshot ADD COLUMN IF NOT EXISTS observed_p90_tokens bigint");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_work_score_rank ON public.creator_work_score_snapshot(combined_score DESC NULLS LAST, rating_count DESC)");
     }
 
     private void ensureToolDataSchema() {
@@ -413,72 +497,17 @@ public class SchemaMaintenance implements ApplicationRunner {
                 """);
     }
 
-    private void ensurePostUpdateSubmissionSchema() {
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.agent_html_draft_session ADD COLUMN IF NOT EXISTS target_post_id bigint");
-        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.post_update_submission_id_seq INCREMENT 1 START 1");
-        jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS public.post_update_submission (
-                    id bigint NOT NULL DEFAULT nextval('public.post_update_submission_id_seq'::regclass),
-                    post_id bigint NOT NULL,
-                    author_user_id bigint NOT NULL,
-                    session_id bigint NOT NULL,
-                    revision_id bigint NOT NULL,
-                    revision_no integer NOT NULL,
-                    campus_id varchar(64) NOT NULL,
-                    place_id varchar(128) NOT NULL,
-                    category varchar(32) NOT NULL DEFAULT 'OTHER',
-                    plain_body_snapshot text,
-                    status varchar(20) NOT NULL DEFAULT 'PENDING',
-                    reject_reason text,
-                    reviewed_at timestamp,
-                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    CONSTRAINT pk_post_update_submission PRIMARY KEY (id)
-                )
-                """);
-        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_update_submission_status_updated ON public.post_update_submission(status, updated_at DESC)");
-        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_post_update_submission_post_status ON public.post_update_submission(post_id, status)");
-        jdbcTemplate.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS uk_post_update_submission_pending
-                ON public.post_update_submission(post_id, author_user_id)
-                WHERE status = 'PENDING'
-                """);
-    }
-
-    private void ensureHtmlTemplateColumns() {
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_enabled boolean NOT NULL DEFAULT false");
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_title varchar(120)");
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_description varchar(500)");
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_sort_order integer NOT NULL DEFAULT 0");
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS template_featured boolean NOT NULL DEFAULT false");
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS templated_at timestamp");
+    private void ensurePostModerationColumns() {
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS featured boolean NOT NULL DEFAULT false");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS featured_sort_order integer NOT NULL DEFAULT 0");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS featured_at timestamp");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS review_required boolean NOT NULL DEFAULT false");
         jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS risk_flags jsonb NOT NULL DEFAULT '[]'::jsonb");
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS external_assets_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb");
-        jdbcTemplate.execute("UPDATE public.alumni_post SET template_enabled = false WHERE template_enabled IS NULL");
-        jdbcTemplate.execute("UPDATE public.alumni_post SET template_sort_order = 0 WHERE template_sort_order IS NULL");
-        jdbcTemplate.execute("UPDATE public.alumni_post SET template_featured = false WHERE template_featured IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET featured = false WHERE featured IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET featured_sort_order = 0 WHERE featured_sort_order IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET review_required = false WHERE review_required IS NULL");
         jdbcTemplate.execute("UPDATE public.alumni_post SET risk_flags = '[]'::jsonb WHERE risk_flags IS NULL");
-        jdbcTemplate.execute("UPDATE public.alumni_post SET external_assets_snapshot = '[]'::jsonb WHERE external_assets_snapshot IS NULL");
-        jdbcTemplate.execute("""
-                UPDATE public.alumni_post
-                SET template_enabled = false
-                WHERE template_enabled = true
-                  AND (content_type <> 'HTML' OR status <> 'APPROVED')
-                """);
-        jdbcTemplate.execute("""
-                CREATE INDEX IF NOT EXISTS idx_alumni_post_html_template
-                ON public.alumni_post(template_featured DESC, template_sort_order ASC, templated_at DESC)
-                WHERE template_enabled = true
-                  AND content_type = 'HTML'
-                  AND status = 'APPROVED'
-                """);
+        jdbcTemplate.execute("DROP INDEX IF EXISTS public.idx_alumni_post_html_template");
         jdbcTemplate.execute("""
                 UPDATE public.alumni_post
                 SET featured = false,

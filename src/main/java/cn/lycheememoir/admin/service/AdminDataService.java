@@ -12,14 +12,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import org.jsoup.Jsoup;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,7 +29,7 @@ public class AdminDataService {
     private static final int MAX_CREATOR_SHARE_BPS = 1_000_000;
     private static final List<String> FEEDBACK_STATUSES = List.of("OPEN", "PROCESSING", "RESOLVED", "CLOSED");
     private static final List<String> POST_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
-    private static final List<String> POST_CONTENT_TYPES = List.of("TEXT", "HTML", "AI_TOOL");
+    private static final List<String> POST_CONTENT_TYPES = List.of("TEXT", "AI_TOOL", "AI_SKILL");
     private static final List<String> POST_CATEGORIES = List.of("SECOND_HAND", "TUTORING", "QNA", "RENTAL", "OTHER");
     private static final List<String> AI_TOOL_CATEGORIES = List.of("ARTWORK", "PROFILE", "UTILITY", "GAME", "EXPERIMENT");
     private static final List<String> COMMENT_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
@@ -55,9 +51,6 @@ public class AdminDataService {
     private static final List<String> ACTIVITY_IMAGE_FIELDS = List.of("poster_url", "group_qr_url", "qa_group_qr_url", "claim_qr_url");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
-    private static final Pattern SCRIPT_SRC_PATTERN = Pattern.compile("(?is)<script\\b[^>]*\\bsrc\\s*=\\s*([\"'])(.*?)\\1");
-    private static final Pattern STYLESHEET_HREF_PATTERN = Pattern.compile("(?is)<link\\b(?=[^>]*\\brel\\s*=\\s*([\"'])[^\"']*stylesheet[^\"']*\\1)[^>]*\\bhref\\s*=\\s*([\"'])(.*?)\\2");
-    private static final Pattern RESOURCE_URL_PATTERN = Pattern.compile("(?is)\\b(?:src|poster)\\s*=\\s*([\"'])(https://[^\"']+)\\1|url\\((['\"]?)(https://[^)'\"]+)\\3\\)");
 
     private final JdbcTemplate jdbcTemplate;
     private final AdminAuditService auditService;
@@ -898,98 +891,6 @@ public class AdminDataService {
         }
         auditService.record(actorPhone, "DELETE_POST", "post", postId, null, request);
     }
-
-    public PageResult<PostUpdateRow> postUpdates(String status, Long postId, int page, int size) {
-        SqlParts parts = new SqlParts("""
-                from public.post_update_submission s
-                join public.alumni_post p on p.id = s.post_id
-                join public.app_user u on u.id = s.author_user_id
-                join public.agent_html_draft_session hs on hs.id = s.session_id
-                where 1=1
-                """);
-        if (hasText(status)) {
-            parts.add("and s.status = ?", status.trim().toUpperCase(Locale.ROOT));
-        }
-        if (postId != null) {
-            parts.add("and s.post_id = ?", postId);
-        }
-        String select = """
-                select s.id, s.post_id, s.author_user_id, u.phone as author_phone, u.nickname as author_nickname,
-                       hs.public_id as session_public_id, s.revision_id, s.revision_no, s.campus_id, s.place_id,
-                       s.category, left(coalesce(s.plain_body_snapshot, ''), 220) as plain_body_snapshot,
-                       s.status, s.reject_reason, s.reviewed_at, s.created_at, s.updated_at
-                """;
-        return queryPage(select, parts, "order by s.updated_at desc", page, size, this::mapPostUpdateRow);
-    }
-
-    public PostUpdateRow postUpdateDetail(long submissionId) {
-        return jdbcTemplate.query("""
-                select s.id, s.post_id, s.author_user_id, u.phone as author_phone, u.nickname as author_nickname,
-                       hs.public_id as session_public_id, s.revision_id, s.revision_no, s.campus_id, s.place_id,
-                       s.category, coalesce(s.plain_body_snapshot, '') as plain_body_snapshot,
-                       s.status, s.reject_reason, s.reviewed_at, s.created_at, s.updated_at
-                from public.post_update_submission s
-                join public.alumni_post p on p.id = s.post_id
-                join public.app_user u on u.id = s.author_user_id
-                join public.agent_html_draft_session hs on hs.id = s.session_id
-                where s.id = ?
-                """, rs -> {
-            if (!rs.next()) {
-                throw new IllegalArgumentException("帖子更新审核单不存在");
-            }
-            return mapPostUpdateRow(rs);
-        }, submissionId);
-    }
-
-    @Transactional
-    public void approvePostUpdate(long submissionId, String actorPhone, HttpServletRequest request) {
-        PostUpdateRow update = postUpdateDetail(submissionId);
-        if (!"PENDING".equals(update.status())) {
-            throw new IllegalArgumentException("仅待审核更新可以通过");
-        }
-        PlaceLocation place = requireEnabledPlace(update.campusId(), update.placeId());
-        List<DraftFile> files = draftFiles(update.revisionId());
-        String body = composeDraftBody(files);
-        String plainBody = Jsoup.parse(body).text();
-        if (!hasText(plainBody)) {
-            plainBody = "HTML 网页作品";
-        }
-        jdbcTemplate.update("""
-                update public.alumni_post
-                set campus_id = ?, lng = ?, lat = ?, place_id = ?, content_type = 'HTML',
-                    body = ?, plain_body = ?, category = ?, project_files = ?::jsonb,
-                    status = 'APPROVED', reject_reason = null, updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                """, place.campusId(), place.lng(), place.lat(), place.placeId(), body, plainBody,
-                update.category(), writeJson(files), update.postId());
-        jdbcTemplate.update("""
-                update public.post_update_submission
-                set status = 'APPROVED', reject_reason = null, plain_body_snapshot = ?, reviewed_at = CURRENT_TIMESTAMP,
-                    updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                """, plainBody, submissionId);
-        auditService.record(actorPhone, "APPROVE_POST_UPDATE", "post_update_submission", submissionId,
-                "postId=" + update.postId(), request);
-    }
-
-    @Transactional
-    public void rejectPostUpdate(long submissionId, String reason, String actorPhone, HttpServletRequest request) {
-        if (!hasText(reason)) {
-            throw new IllegalArgumentException("拒绝原因不能为空");
-        }
-        PostUpdateRow update = postUpdateDetail(submissionId);
-        if (!"PENDING".equals(update.status())) {
-            throw new IllegalArgumentException("仅待审核更新可以拒绝");
-        }
-        jdbcTemplate.update("""
-                update public.post_update_submission
-                set status = 'REJECTED', reject_reason = ?, reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                where id = ?
-                """, reason.trim(), submissionId);
-        auditService.record(actorPhone, "REJECT_POST_UPDATE", "post_update_submission", submissionId,
-                "postId=" + update.postId() + "; reason=" + reason.trim(), request);
-    }
-
 
     public PageResult<UserRow> users(String keyword, Boolean disabled, boolean includeDeleted, int page, int size) {
         SqlParts parts = new SqlParts("from public.app_user u where 1 = 1");
@@ -2751,9 +2652,228 @@ public class AdminDataService {
                 """, (rs, rowNum) -> mapModerationRecordRow(rs), postId);
     }
 
+    public WorkScoreConfig workScoreConfig() {
+        return jdbcTemplate.queryForObject("""
+                select id, version, safety_weight, cost_weight, reliability_weight, usefulness_weight,
+                       usability_weight, originality_weight, ai_prior_count, observed_cost_min_samples,
+                       model, rubric_version, updated_by, updated_at
+                from public.creator_work_score_config where active = true
+                """, (rs, rowNum) -> new WorkScoreConfig(
+                rs.getLong("id"), rs.getInt("version"), rs.getInt("safety_weight"), rs.getInt("cost_weight"),
+                rs.getInt("reliability_weight"), rs.getInt("usefulness_weight"), rs.getInt("usability_weight"),
+                rs.getInt("originality_weight"), rs.getInt("ai_prior_count"), rs.getInt("observed_cost_min_samples"),
+                rs.getString("model"), rs.getString("rubric_version"), rs.getString("updated_by"),
+                rs.getTimestamp("updated_at").toLocalDateTime()));
+    }
+
+    public WorkScoreSummary workScoreSummary() {
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                select count(*) as total,
+                       count(*) filter (where review_status = 'PENDING') as pending,
+                       count(*) filter (where review_status = 'FAILED') as failed,
+                       count(*) filter (where review_status = 'COMPLETED') as completed,
+                       coalesce(avg(combined_score), 0) as average_score,
+                       coalesce(sum(rating_count), 0) as rating_count
+                from public.creator_work_score_snapshot
+                """);
+        return new WorkScoreSummary(number(row.get("total")).longValue(), number(row.get("pending")).longValue(),
+                number(row.get("failed")).longValue(), number(row.get("completed")).longValue(),
+                number(row.get("average_score")).doubleValue(), number(row.get("rating_count")).longValue());
+    }
+
+    public PageResult<WorkScoreReviewRow> workScoreReviews(String status, String workType, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.creator_work_ai_review r
+                left join public.app_user u on u.id = r.owner_user_id
+                left join public.ai_tool_publication t on r.work_type = 'AI_TOOL' and t.public_id = r.work_public_id
+                left join public.ai_skill_publication s on r.work_type = 'AI_SKILL' and s.public_id = r.work_public_id
+                where 1 = 1
+                """);
+        if (hasText(status)) parts.add("and r.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        if (hasText(workType)) parts.add("and r.work_type = ?", workType.trim().toUpperCase(Locale.ROOT));
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (r.work_public_id ilike ? or coalesce(t.title, s.title, '') ilike ? or u.nickname ilike ? or u.phone ilike ?)",
+                    like, like, like, like);
+        }
+        return queryPage("""
+                select r.id, r.work_type, r.work_public_id, r.version_public_id, r.owner_user_id,
+                       coalesce(t.title, s.title, r.work_public_id) as work_title,
+                       u.nickname as owner_nickname, u.phone as owner_phone, r.status, r.model, r.config_version,
+                       r.safety_score, r.cost_score, r.reliability_score, r.usefulness_score,
+                       r.usability_score, r.originality_score, r.ai_overall_score, r.risk_level,
+                       r.predicted_cost_level, r.public_summary, r.attempt_count, r.error_code, r.error_message,
+                       r.admin_findings::text as admin_findings, r.creator_suggestions::text as creator_suggestions,
+                       r.created_at, r.completed_at
+                """, parts, "order by r.id desc", page, size, this::mapWorkScoreReviewRow);
+    }
+
+    public WorkScoreReviewRow workScoreReview(long id) {
+        return jdbcTemplate.queryForObject("""
+                select r.id, r.work_type, r.work_public_id, r.version_public_id, r.owner_user_id,
+                       coalesce(t.title, s.title, r.work_public_id) as work_title,
+                       u.nickname as owner_nickname, u.phone as owner_phone, r.status, r.model, r.config_version,
+                       r.safety_score, r.cost_score, r.reliability_score, r.usefulness_score,
+                       r.usability_score, r.originality_score, r.ai_overall_score, r.risk_level,
+                       r.predicted_cost_level, r.public_summary, r.attempt_count, r.error_code, r.error_message,
+                       r.admin_findings::text as admin_findings, r.creator_suggestions::text as creator_suggestions,
+                       r.created_at, r.completed_at
+                from public.creator_work_ai_review r
+                left join public.app_user u on u.id = r.owner_user_id
+                left join public.ai_tool_publication t on r.work_type = 'AI_TOOL' and t.public_id = r.work_public_id
+                left join public.ai_skill_publication s on r.work_type = 'AI_SKILL' and s.public_id = r.work_public_id
+                where r.id = ?
+                """, (rs, rowNum) -> mapWorkScoreReviewRow(rs), id);
+    }
+
+    @Transactional
+    public long rerunWorkScoreReview(long id, String actorPhone, HttpServletRequest request) {
+        Long reviewId = jdbcTemplate.queryForObject("""
+                insert into public.creator_work_ai_review(
+                    work_type, work_public_id, version_public_id, owner_user_id, status, model,
+                    rubric_version, config_version, artifact_hash, attempt_count, next_attempt_at, created_at, updated_at)
+                select review.work_type, review.work_public_id, review.version_public_id, review.owner_user_id,
+                       'PENDING', config.model, config.rubric_version, config.version, review.artifact_hash,
+                       0, now(), now(), now()
+                from public.creator_work_ai_review review
+                cross join public.creator_work_score_config config
+                where review.id = ? and config.active = true
+                on conflict (work_type, work_public_id, version_public_id, config_version) do update
+                set status = 'PENDING', model = excluded.model, rubric_version = excluded.rubric_version,
+                    attempt_count = 0, next_attempt_at = now(), error_code = null, error_message = null,
+                    started_at = null, completed_at = null, updated_at = now()
+                returning id
+                """, Long.class, id);
+        if (reviewId == null) throw new IllegalArgumentException("评测任务不存在");
+        jdbcTemplate.update("""
+                update public.creator_work_score_snapshot snapshot
+                set review_status = 'PENDING', stale = snapshot.current_review_id is not null,
+                    config_version = review.config_version, updated_at = now()
+                from public.creator_work_ai_review review
+                where review.id = ? and snapshot.work_type = review.work_type
+                  and snapshot.work_public_id = review.work_public_id
+                  and snapshot.active_version_public_id = review.version_public_id
+                """, reviewId);
+        auditService.record(actorPhone, "RERUN_WORK_SCORE_REVIEW", "creator_work_ai_review", reviewId,
+                "sourceReviewId=" + id, request);
+        return reviewId;
+    }
+
+    @Transactional
+    public int rerunAllCurrentWorkScores(String actorPhone, HttpServletRequest request) {
+        int queued = jdbcTemplate.update("""
+                insert into public.creator_work_ai_review(
+                    work_type, work_public_id, version_public_id, owner_user_id, status, model,
+                    rubric_version, config_version, artifact_hash, attempt_count, next_attempt_at, created_at, updated_at)
+                select works.work_type, works.work_public_id, works.version_public_id, works.owner_user_id,
+                       'PENDING', config.model, config.rubric_version, config.version,
+                       md5(works.work_type || ':' || works.work_public_id || ':' || works.version_public_id),
+                       0, now(), now(), now()
+                from (
+                    select 'AI_TOOL'::varchar as work_type, public_id as work_public_id,
+                           active_version_public_id as version_public_id, user_id as owner_user_id
+                    from public.ai_tool_publication
+                    where status <> 'DELETED' and active_version_public_id is not null
+                    union all
+                    select 'AI_SKILL'::varchar, public_id, active_version_public_id, user_id
+                    from public.ai_skill_publication
+                    where status <> 'DELETED' and active_version_public_id is not null
+                ) works
+                cross join public.creator_work_score_config config
+                where config.active = true
+                on conflict (work_type, work_public_id, version_public_id, config_version) do update
+                set status = 'PENDING', model = excluded.model, rubric_version = excluded.rubric_version,
+                    attempt_count = 0, next_attempt_at = now(), error_code = null, error_message = null,
+                started_at = null, completed_at = null, updated_at = now()
+                """);
+        jdbcTemplate.update("""
+                insert into public.creator_work_score_snapshot(
+                    work_type, work_public_id, active_version_public_id, review_status, stale, config_version, updated_at)
+                select works.work_type, works.work_public_id, works.version_public_id, 'PENDING', false, config.version, now()
+                from (
+                    select 'AI_TOOL'::varchar as work_type, public_id as work_public_id,
+                           active_version_public_id as version_public_id
+                    from public.ai_tool_publication
+                    where status <> 'DELETED' and active_version_public_id is not null
+                    union all
+                    select 'AI_SKILL'::varchar, public_id, active_version_public_id
+                    from public.ai_skill_publication
+                    where status <> 'DELETED' and active_version_public_id is not null
+                ) works
+                cross join public.creator_work_score_config config
+                where config.active = true
+                on conflict (work_type, work_public_id) do update
+                set active_version_public_id = excluded.active_version_public_id,
+                    review_status = 'PENDING', stale = creator_work_score_snapshot.current_review_id is not null,
+                    config_version = excluded.config_version, updated_at = now()
+                """);
+        auditService.record(actorPhone, "RERUN_ALL_WORK_SCORE_REVIEWS", "creator_work_ai_review", null,
+                "queued=" + queued, request);
+        return queued;
+    }
+
+    @Transactional
+    public WorkScoreConfig updateWorkScoreConfig(
+            int safetyWeight, int costWeight, int reliabilityWeight, int usefulnessWeight,
+            int usabilityWeight, int originalityWeight, int aiPriorCount, int observedCostMinSamples,
+            String model, String rubricVersion, String actorPhone, HttpServletRequest request
+    ) {
+        int totalWeight = safetyWeight + costWeight + reliabilityWeight + usefulnessWeight + usabilityWeight + originalityWeight;
+        if (safetyWeight < 0 || costWeight < 0 || reliabilityWeight < 0 || usefulnessWeight < 0
+                || usabilityWeight < 0 || originalityWeight < 0 || totalWeight <= 0) {
+            throw new IllegalArgumentException("评分权重不能为负数，且总和必须大于 0");
+        }
+        if (aiPriorCount < 1 || aiPriorCount > 100 || observedCostMinSamples < 1 || observedCostMinSamples > 1000) {
+            throw new IllegalArgumentException("AI 先验数量或真实成本样本阈值不正确");
+        }
+        String normalizedModel = hasText(model) ? limit(model.trim(), 80) : "gpt-5.6-luna";
+        String normalizedRubric = hasText(rubricVersion) ? limit(rubricVersion.trim(), 40) : "work-score-v1";
+        Integer version = jdbcTemplate.queryForObject("select coalesce(max(version), 0) + 1 from public.creator_work_score_config", Integer.class);
+        jdbcTemplate.update("update public.creator_work_score_config set active = false, updated_at = now() where active = true");
+        jdbcTemplate.update("""
+                insert into public.creator_work_score_config(
+                    version, safety_weight, cost_weight, reliability_weight, usefulness_weight, usability_weight,
+                    originality_weight, ai_prior_count, observed_cost_min_samples, model, rubric_version,
+                    active, updated_by, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true, ?, now(), now())
+                """, version, safetyWeight, costWeight, reliabilityWeight, usefulnessWeight, usabilityWeight,
+                originalityWeight, aiPriorCount, observedCostMinSamples, normalizedModel, normalizedRubric, actorPhone);
+        auditService.record(actorPhone, "UPDATE_WORK_SCORE_CONFIG", "creator_work_score_config", null,
+                "version=" + version + ",weights=" + totalWeight, request);
+        return workScoreConfig();
+    }
+
+    private WorkScoreReviewRow mapWorkScoreReviewRow(ResultSet rs) throws SQLException {
+        return new WorkScoreReviewRow(rs.getLong("id"), rs.getString("work_type"), rs.getString("work_public_id"),
+                rs.getString("version_public_id"), rs.getLong("owner_user_id"), rs.getString("work_title"),
+                rs.getString("owner_nickname"), rs.getString("owner_phone"), rs.getString("status"), rs.getString("model"),
+                rs.getInt("config_version"), nullableInteger(rs, "safety_score"), nullableInteger(rs, "cost_score"),
+                nullableInteger(rs, "reliability_score"), nullableInteger(rs, "usefulness_score"),
+                nullableInteger(rs, "usability_score"), nullableInteger(rs, "originality_score"),
+                nullableDouble(rs, "ai_overall_score"), rs.getString("risk_level"), rs.getString("predicted_cost_level"),
+                rs.getString("public_summary"), rs.getInt("attempt_count"), rs.getString("error_code"),
+                rs.getString("error_message"), rs.getString("admin_findings"), rs.getString("creator_suggestions"),
+                rs.getTimestamp("created_at").toLocalDateTime(),
+                rs.getTimestamp("completed_at") == null ? null : rs.getTimestamp("completed_at").toLocalDateTime());
+    }
+
     private long count(String sql) {
         Long value = jdbcTemplate.queryForObject(sql, Long.class);
         return value == null ? 0L : value;
+    }
+
+    private static Number number(Object value) {
+        return value instanceof Number number ? number : 0;
+    }
+
+    private static Integer nullableInteger(ResultSet rs, String column) throws SQLException {
+        Object value = rs.getObject(column);
+        return value instanceof Number number ? number.intValue() : null;
+    }
+
+    private static Double nullableDouble(ResultSet rs, String column) throws SQLException {
+        Object value = rs.getObject(column);
+        return value instanceof Number number ? number.doubleValue() : null;
     }
 
     private long countByParts(SqlParts parts) {
@@ -2827,28 +2947,6 @@ public class AdminDataService {
         );
     }
 
-    private PostUpdateRow mapPostUpdateRow(ResultSet rs) throws SQLException {
-        return new PostUpdateRow(
-                rs.getLong("id"),
-                rs.getLong("post_id"),
-                rs.getLong("author_user_id"),
-                rs.getString("author_phone"),
-                rs.getString("author_nickname"),
-                rs.getString("session_public_id"),
-                rs.getLong("revision_id"),
-                rs.getInt("revision_no"),
-                rs.getString("campus_id"),
-                rs.getString("place_id"),
-                rs.getString("category"),
-                rs.getString("plain_body_snapshot"),
-                rs.getString("status"),
-                rs.getString("reject_reason"),
-                rs.getObject("reviewed_at", LocalDateTime.class),
-                rs.getObject("created_at", LocalDateTime.class),
-                rs.getObject("updated_at", LocalDateTime.class)
-        );
-    }
-
     private PostDetail mapPostDetail(ResultSet rs, int rowNum) throws SQLException {
         return new PostDetail(
                 rs.getLong("id"),
@@ -2871,9 +2969,6 @@ public class AdminDataService {
                 rs.getObject("featured_at", LocalDateTime.class),
                 rs.getBoolean("review_required"),
                 readJsonStringList(rs.getString("risk_flags")),
-                externalScripts(rs.getString("body")),
-                externalStylesheets(rs.getString("body")),
-                externalAssets(rs.getString("body")),
                 List.of(),
                 rs.getLong("author_id"),
                 rs.getString("author_phone"),
@@ -2884,53 +2979,6 @@ public class AdminDataService {
                 rs.getObject("created_at", LocalDateTime.class),
                 rs.getObject("updated_at", LocalDateTime.class)
         );
-    }
-
-    private List<String> externalScripts(String body) {
-        if (body == null || body.isBlank()) {
-            return List.of();
-        }
-        Set<String> values = new LinkedHashSet<>();
-        Matcher matcher = SCRIPT_SRC_PATTERN.matcher(body);
-        while (matcher.find()) {
-            String src = matcher.group(2) == null ? "" : matcher.group(2).trim();
-            if (src.startsWith("https://") && !src.contains("/web-libs/")) {
-                values.add(src);
-            }
-        }
-        return List.copyOf(values);
-    }
-
-    private List<String> externalStylesheets(String body) {
-        if (body == null || body.isBlank()) {
-            return List.of();
-        }
-        Set<String> values = new LinkedHashSet<>();
-        Matcher matcher = STYLESHEET_HREF_PATTERN.matcher(body);
-        while (matcher.find()) {
-            String href = matcher.group(3) == null ? "" : matcher.group(3).trim();
-            if (href.startsWith("https://") && !href.contains("/web-libs/")) {
-                values.add(href);
-            }
-        }
-        return List.copyOf(values);
-    }
-
-    private List<String> externalAssets(String body) {
-        if (body == null || body.isBlank()) {
-            return List.of();
-        }
-        Set<String> values = new LinkedHashSet<>();
-        Matcher matcher = RESOURCE_URL_PATTERN.matcher(body);
-        while (matcher.find()) {
-            String value = matcher.group(2) != null ? matcher.group(2) : matcher.group(4);
-            if (value != null && !value.contains("/web-libs/")) {
-                values.add(value.trim());
-            }
-        }
-        values.removeAll(externalScripts(body));
-        values.removeAll(externalStylesheets(body));
-        return List.copyOf(values);
     }
 
     private UserRow mapUserRow(ResultSet rs) throws SQLException {
@@ -3488,48 +3536,6 @@ public class AdminDataService {
         }
     }
 
-    private String writeJson(Object value) {
-        try {
-            return objectMapper.writeValueAsString(value == null ? List.of() : value);
-        } catch (Exception ex) {
-            return "[]";
-        }
-    }
-
-    private List<DraftFile> draftFiles(long revisionId) {
-        return jdbcTemplate.query("""
-                select f.path, f.language, b.content
-                from public.agent_web_draft_revision_file f
-                join public.agent_web_draft_file_blob b on b.id = f.blob_id
-                where f.revision_id = ?
-                order by f.sort_order asc, f.id asc
-                """, (rs, rowNum) -> new DraftFile(
-                rs.getString("path"),
-                rs.getString("language"),
-                rs.getString("content")
-        ), revisionId);
-    }
-
-    private String composeDraftBody(List<DraftFile> files) {
-        StringBuilder body = new StringBuilder();
-        DraftFile index = files.stream()
-                .filter(file -> "html".equalsIgnoreCase(file.language()) && file.path().toLowerCase(Locale.ROOT).endsWith("index.html"))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("更新版本缺少 index.html"));
-        for (DraftFile file : files) {
-            if ("css".equalsIgnoreCase(file.language())) {
-                body.append("<style>").append(file.content()).append("</style>\n");
-            }
-        }
-        body.append(Jsoup.parse(index.content()).body().html());
-        for (DraftFile file : files) {
-            if ("javascript".equalsIgnoreCase(file.language())) {
-                body.append("\n<script>").append(file.content()).append("</script>");
-            }
-        }
-        return body.toString().trim();
-    }
-
     private String normalizeStatus(String status, List<String> allowed, String message) {
         String normalized = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
         if (!allowed.contains(normalized)) {
@@ -3834,6 +3840,38 @@ public class AdminDataService {
         T map(ResultSet rs) throws SQLException;
     }
 
+    public record WorkScoreConfig(
+            long id, int version, int safetyWeight, int costWeight, int reliabilityWeight, int usefulnessWeight,
+            int usabilityWeight, int originalityWeight, int aiPriorCount, int observedCostMinSamples,
+            String model, String rubricVersion, String updatedBy, LocalDateTime updatedAt
+    ) {
+        public int totalWeight() {
+            return safetyWeight + costWeight + reliabilityWeight + usefulnessWeight + usabilityWeight + originalityWeight;
+        }
+    }
+
+    public record WorkScoreSummary(long total, long pending, long failed, long completed, double averageScore, long ratingCount) {
+        public String averageScoreText() { return "%.1f".formatted(averageScore); }
+    }
+
+    public record WorkScoreReviewRow(
+            long id, String workType, String workPublicId, String versionPublicId, long ownerUserId,
+            String workTitle, String ownerNickname, String ownerPhone, String status, String model, int configVersion,
+            Integer safetyScore, Integer costScore, Integer reliabilityScore, Integer usefulnessScore,
+            Integer usabilityScore, Integer originalityScore, Double aiOverallScore, String riskLevel,
+            String predictedCostLevel, String publicSummary, int attemptCount, String errorCode, String errorMessage,
+            String adminFindings, String creatorSuggestions, LocalDateTime createdAt, LocalDateTime completedAt
+    ) {
+        public String overallText() { return aiOverallScore == null ? "-" : "%.1f".formatted(aiOverallScore); }
+        public String ownerDisplay() { return ownerNickname == null || ownerNickname.isBlank() ? ownerPhone : ownerNickname; }
+        public String dimensionsText() {
+            return "安 " + scoreText(safetyScore) + " / 成 " + scoreText(costScore)
+                    + " / 稳 " + scoreText(reliabilityScore) + " / 用 " + scoreText(usefulnessScore)
+                    + " / 易 " + scoreText(usabilityScore) + " / 创 " + scoreText(originalityScore);
+        }
+        private static String scoreText(Integer value) { return value == null ? "-" : value.toString(); }
+    }
+
     public record Dashboard(
             long pendingPosts,
             long activeFeedback,
@@ -4036,34 +4074,6 @@ public class AdminDataService {
     ) {
     }
 
-    public record PostUpdateRow(
-            long id,
-            long postId,
-            long authorUserId,
-            String authorPhone,
-            String authorNickname,
-            String sessionPublicId,
-            long revisionId,
-            int revisionNo,
-            String campusId,
-            String placeId,
-            String category,
-            String plainBodySnapshot,
-            String status,
-            String rejectReason,
-            LocalDateTime reviewedAt,
-            LocalDateTime createdAt,
-            LocalDateTime updatedAt
-    ) {
-    }
-
-    public record DraftFile(
-            String path,
-            String language,
-            String content
-    ) {
-    }
-
     public record PostDetail(
             long id,
             String contentType,
@@ -4085,9 +4095,6 @@ public class AdminDataService {
             LocalDateTime featuredAt,
             boolean reviewRequired,
             List<String> riskFlags,
-            List<String> externalScripts,
-            List<String> externalStylesheets,
-            List<String> externalAssets,
             List<ModerationRecordRow> moderationRecords,
             long authorId,
             String authorPhone,
@@ -4104,7 +4111,7 @@ public class AdminDataService {
                     rejectReason, aiToolId, aiToolTitle, aiToolDescription, aiToolCategory, aiToolCoverUrl, aiToolActiveVersionId,
                     aiToolRenderUrl,
                     images, featured, featuredSortOrder, featuredAt, reviewRequired, riskFlags,
-                    externalScripts, externalStylesheets, externalAssets, records, authorId, authorPhone, authorNickname, avatarUrl,
+                    records, authorId, authorPhone, authorNickname, avatarUrl,
                     likeCount, commentCount, createdAt, updatedAt
             );
         }
