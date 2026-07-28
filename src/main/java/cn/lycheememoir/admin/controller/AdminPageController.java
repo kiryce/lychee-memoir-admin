@@ -125,6 +125,52 @@ public class AdminPageController {
         return "users";
     }
 
+    @GetMapping("/invite-codes")
+    public String inviteCodes(
+            @RequestParam(required = false) Boolean enabled,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "邀请码管理");
+        model.addAttribute("inviteCodes", dataService.inviteCodes(enabled, keyword, page, size));
+        model.addAttribute("enabled", enabled);
+        model.addAttribute("keyword", keyword);
+        return "invite-codes";
+    }
+
+    @PostMapping("/invite-codes")
+    public String createInviteCode(
+            @RequestParam String code,
+            @RequestParam(defaultValue = "true") boolean enabled,
+            @RequestParam(required = false) String note,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.createInviteCode(code, enabled, note, adminPhone(principal), request),
+                "邀请码已创建",
+                "/invite-codes");
+    }
+
+    @PostMapping("/invite-codes/{id}")
+    public String updateInviteCode(
+            @PathVariable long id,
+            @RequestParam String code,
+            @RequestParam(defaultValue = "false") boolean enabled,
+            @RequestParam(required = false) String note,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra,
+                () -> dataService.updateInviteCode(id, code, enabled, note, adminPhone(principal), request),
+                "邀请码已更新",
+                "/invite-codes");
+    }
+
     @GetMapping("/users/{userId}")
     public String userDetail(@PathVariable long userId, Model model) {
         model.addAttribute("pageTitle", "用户详情");

@@ -84,6 +84,95 @@ public class AdminDataService {
         );
     }
 
+    public PageResult<InviteCodeRow> inviteCodes(Boolean enabled, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("from public.invite_code c where 1=1");
+        if (enabled != null) {
+            parts.add("and c.enabled = ?", enabled);
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (c.code ilike ? or coalesce(c.note, '') ilike ?)", like, like);
+        }
+        return queryPage("""
+                select c.id, c.code, c.enabled, c.note, c.use_count,
+                       c.created_by, c.updated_by, c.created_at, c.updated_at
+                """, parts, "order by c.updated_at desc, c.id desc", page, size, rs -> new InviteCodeRow(
+                rs.getLong("id"),
+                rs.getString("code"),
+                rs.getBoolean("enabled"),
+                rs.getString("note"),
+                rs.getLong("use_count"),
+                rs.getString("created_by"),
+                rs.getString("updated_by"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class)
+        ));
+    }
+
+    @Transactional
+    public long createInviteCode(
+            String code,
+            boolean enabled,
+            String note,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String normalizedCode = normalizeInviteCode(code);
+        String normalizedNote = normalizeInviteNote(note);
+        Long existing = jdbcTemplate.queryForObject(
+                "select count(*) from public.invite_code where code = ?", Long.class, normalizedCode);
+        if (existing != null && existing > 0) {
+            throw new IllegalArgumentException("邀请码已存在");
+        }
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    insert into public.invite_code
+                    (code, enabled, note, use_count, created_by, updated_by, created_at, updated_at)
+                    values (?, ?, ?, 0, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    """, new String[]{"id"});
+            statement.setString(1, normalizedCode);
+            statement.setBoolean(2, enabled);
+            statement.setString(3, normalizedNote);
+            statement.setString(4, actorPhone);
+            statement.setString(5, actorPhone);
+            return statement;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        long id = key == null
+                ? jdbcTemplate.queryForObject("select id from public.invite_code where code = ?", Long.class, normalizedCode)
+                : key.longValue();
+        auditService.record(actorPhone, "CREATE_INVITE_CODE", "invite_code", id,
+                "code=" + normalizedCode + ", enabled=" + enabled, request);
+        return id;
+    }
+
+    @Transactional
+    public void updateInviteCode(
+            long id,
+            String code,
+            boolean enabled,
+            String note,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String normalizedCode = normalizeInviteCode(code);
+        String normalizedNote = normalizeInviteNote(note);
+        Long existing = jdbcTemplate.queryForObject(
+                "select count(*) from public.invite_code where code = ? and id <> ?", Long.class, normalizedCode, id);
+        if (existing != null && existing > 0) {
+            throw new IllegalArgumentException("邀请码已存在");
+        }
+        int updated = jdbcTemplate.update("""
+                update public.invite_code
+                set code = ?, enabled = ?, note = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+                where id = ?
+                """, normalizedCode, enabled, normalizedNote, actorPhone, id);
+        requireUpdated(updated, "邀请码不存在");
+        auditService.record(actorPhone, "UPDATE_INVITE_CODE", "invite_code", id,
+                "code=" + normalizedCode + ", enabled=" + enabled, request);
+    }
+
     public ActivityDashboard activityDashboard() {
         long activityId = ensureActivityConfig();
         return activityDashboard(activityId);
@@ -3544,6 +3633,22 @@ public class AdminDataService {
         return normalized;
     }
 
+    private String normalizeInviteCode(String code) {
+        String normalized = code == null ? "" : code.trim().toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z0-9_-]{4,32}")) {
+            throw new IllegalArgumentException("邀请码只能包含字母、数字、短横线或下划线，长度 4-32 位");
+        }
+        return normalized;
+    }
+
+    private String normalizeInviteNote(String note) {
+        String normalized = nullIfBlank(note);
+        if (normalized != null && normalized.length() > 500) {
+            throw new IllegalArgumentException("备注不能超过 500 个字符");
+        }
+        return normalized;
+    }
+
     private String normalizeActivityImageField(String field) {
         String normalized = field == null ? "" : field.trim().toLowerCase(Locale.ROOT);
         if (!ACTIVITY_IMAGE_FIELDS.contains(normalized)) {
@@ -4790,6 +4895,19 @@ public class AdminDataService {
             Long sourceId,
             String description,
             LocalDateTime createdAt
+    ) {
+    }
+
+    public record InviteCodeRow(
+            long id,
+            String code,
+            boolean enabled,
+            String note,
+            long useCount,
+            String createdBy,
+            String updatedBy,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
     ) {
     }
 

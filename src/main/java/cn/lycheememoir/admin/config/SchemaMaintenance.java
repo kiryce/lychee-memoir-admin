@@ -53,7 +53,40 @@ public class SchemaMaintenance implements ApplicationRunner {
         ensureUserBehaviorEventSchema();
         ensureToolDataSchema();
         ensureCreatorWorkScoreSchema();
+        ensureInviteCodeSchema();
         log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensureInviteCodeSchema() {
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.invite_code_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.invite_code_redemption_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.invite_code (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.invite_code_id_seq'),
+                    code varchar(32) NOT NULL,
+                    enabled boolean NOT NULL DEFAULT true,
+                    note varchar(500),
+                    use_count bigint NOT NULL DEFAULT 0,
+                    created_by varchar(120),
+                    updated_by varchar(120),
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_invite_code_code ON public.invite_code(code)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_invite_code_enabled_updated ON public.invite_code(enabled, updated_at DESC)");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.invite_code_redemption (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.invite_code_redemption_id_seq'),
+                    invite_code_id bigint NOT NULL REFERENCES public.invite_code(id),
+                    user_id bigint NOT NULL REFERENCES public.app_user(id),
+                    code_snapshot varchar(32) NOT NULL,
+                    reward_lychee integer NOT NULL,
+                    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_invite_code_redemption_user ON public.invite_code_redemption(user_id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_invite_code_redemption_code_created ON public.invite_code_redemption(invite_code_id, created_at DESC)");
     }
 
     private void ensureCreatorWorkScoreSchema() {
