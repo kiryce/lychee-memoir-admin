@@ -20,28 +20,59 @@
     </section>
 
     <section class="card">
-      <h2>分成配置</h2>
+      <div class="section-heading">
+        <div>
+          <h2>分成配置</h2>
+          <p class="muted">收入按最高折扣订阅保守估算；使用分成基于利润，门槛费分成基于实际收入。配置只影响新流水。</p>
+        </div>
+      </div>
       <form th:action="@{/creator-program/config}" method="post">
         <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
         <div class="form-row">
           <div class="field">
-            <label>创作者分成 BPS</label>
-            <input name="creator_share_bps" type="number" min="0" max="1000000" required th:value="${config.creatorShareBps}">
-            <div class="muted">当前 <span th:text="${config.creatorSharePercent()}">20.00</span>%；默认 20% 的 20 倍填 40000 BPS（400%）</div>
+            <label>使用利润分成 BPS</label>
+            <input id="creator-share-bps" name="creator_share_bps" type="number" min="0" max="1000000" required th:value="${config.creatorShareBps}">
+            <div class="muted">当前 <span id="creator-share-percent" th:text="${config.creatorSharePercent()}">200.00</span>%，约为正常 20% 的 <span id="creator-subsidy-multiple" th:text="${config.creatorSubsidyMultiple()}">10.0</span> 倍</div>
           </div>
           <div class="field">
-            <label>成本灵感单位</label>
-            <input name="cost_unit_lychee" type="number" min="1" required th:value="${config.costUnitLychee}">
+            <label>门槛费收入分成 BPS</label>
+            <input id="access-share-bps" name="access_fee_creator_share_bps" type="number" min="0" max="1000000" required th:value="${config.accessFeeCreatorShareBps}">
+            <div class="muted">当前 <span id="access-share-percent" th:text="${config.accessFeeCreatorSharePercent()}">50.00</span>%，只影响新购买</div>
           </div>
           <div class="field">
-            <label>门槛费创作者分成 BPS</label>
-            <input name="access_fee_creator_share_bps" type="number" min="0" max="1000000" required th:value="${config.accessFeeCreatorShareBps}">
-            <div class="muted">当前 <span th:text="${config.accessFeeCreatorSharePercent()}">50.00</span>%；20 倍收入补贴填 200000 BPS（2000%），只影响新购买</div>
+            <label>收入灵感单位</label>
+            <input id="revenue-unit-lychee" name="revenue_unit_lychee" type="number" min="1" required th:value="${config.revenueUnitLychee}">
           </div>
           <div class="field">
-            <label>单位成本（分）</label>
-            <input name="cost_cents_per_unit" type="number" min="0" required th:value="${config.costCentsPerUnit}">
-            <div class="muted"><span th:text="${config.costUnitLychee}">270</span> 灵感 = ¥<span th:text="${config.costYuan()}">1.00</span> 成本</div>
+            <label>单位实际收入（分）</label>
+            <input id="revenue-cents-per-unit" name="revenue_cents_per_unit" type="number" min="0" required th:value="${config.revenueCentsPerUnit}">
+            <div class="muted"><span th:text="${config.revenueUnitLychee}">100</span> 灵感 = ¥<span th:text="${config.revenueYuan()}">0.42</span> 实际收入</div>
+          </div>
+          <div class="field">
+            <label>API 成本灵感单位</label>
+            <input id="cost-unit-lychee" name="cost_unit_lychee" type="number" min="1" required th:value="${config.costUnitLychee}">
+          </div>
+          <div class="field">
+            <label>单位 API 成本（分）</label>
+            <input id="cost-cents-per-unit" name="cost_cents_per_unit" type="number" min="0" required th:value="${config.costCentsPerUnit}">
+            <div class="muted"><span th:text="${config.costUnitLychee}">534</span> 灵感 = ¥<span th:text="${config.costYuan()}">1.00</span> API 成本</div>
+          </div>
+        </div>
+
+        <div class="revenue-trial" aria-live="polite">
+          <div class="revenue-trial-heading">
+            <div>
+              <strong>实时试算</strong>
+              <div class="muted">金额精确到 0.0001 元，实际流水使用相同的整数高精度算法。</div>
+            </div>
+            <label>消耗灵感 <input id="trial-lychee" type="number" min="1" value="100"></label>
+          </div>
+          <div class="revenue-trial-grid">
+            <div><span>实际收入</span><strong id="trial-revenue" th:text="${'¥' + config.trialRevenueYuan()}">¥0.4200</strong></div>
+            <div><span>API 成本</span><strong id="trial-cost" th:text="${'¥' + config.trialCostYuan()}">¥0.1873</strong></div>
+            <div><span>平台利润</span><strong id="trial-profit" th:text="${'¥' + config.trialProfitYuan()}">¥0.2327</strong></div>
+            <div><span>使用创作者收益</span><strong id="trial-creator" th:text="${'¥' + config.trialCreatorYuan()}">¥0.4654</strong></div>
+            <div><span>门槛费创作者收益</span><strong id="trial-access-creator" th:text="${'¥' + config.trialAccessCreatorYuan()}">¥0.2100</strong></div>
           </div>
         </div>
         <button type="submit">保存配置</button>
@@ -171,5 +202,46 @@
     </section>
   </main>
 </div>
+<script>
+  (() => {
+    const byId = (id) => document.getElementById(id);
+    const number = (id, fallback) => {
+      const value = Number(byId(id)?.value);
+      return Number.isFinite(value) ? value : fallback;
+    };
+    const divideHalfUp = (numerator, denominator) => numerator <= 0
+      ? 0
+      : Math.floor((numerator + Math.floor(denominator / 2)) / denominator);
+    const yuanFromCentiCents = (value) => `¥${(Math.max(0, value) / 10000).toFixed(4)}`;
+    const updateTrial = () => {
+      const lychee = Math.max(0, number("trial-lychee", 100));
+      const revenueUnit = Math.max(1, number("revenue-unit-lychee", 100));
+      const revenueCents = Math.max(0, number("revenue-cents-per-unit", 42));
+      const costUnit = Math.max(1, number("cost-unit-lychee", 534));
+      const costCents = Math.max(0, number("cost-cents-per-unit", 100));
+      const shareBps = Math.max(0, number("creator-share-bps", 20000));
+      const accessShareBps = Math.max(0, number("access-share-bps", 5000));
+      const revenueCentiCents = divideHalfUp(lychee * revenueCents * 100, revenueUnit);
+      const costCentiCents = divideHalfUp(lychee * costCents * 100, costUnit);
+      const profitCentiCents = Math.max(0, revenueCentiCents - costCentiCents);
+      const creatorCentiCents = divideHalfUp(profitCentiCents * shareBps, 10000);
+      const accessCreatorCentiCents = divideHalfUp(revenueCentiCents * accessShareBps, 10000);
+
+      byId("trial-revenue").textContent = yuanFromCentiCents(revenueCentiCents);
+      byId("trial-cost").textContent = yuanFromCentiCents(costCentiCents);
+      byId("trial-profit").textContent = yuanFromCentiCents(profitCentiCents);
+      byId("trial-creator").textContent = yuanFromCentiCents(creatorCentiCents);
+      byId("trial-access-creator").textContent = yuanFromCentiCents(accessCreatorCentiCents);
+      byId("creator-share-percent").textContent = (shareBps / 100).toFixed(2);
+      byId("creator-subsidy-multiple").textContent = (shareBps / 2000).toFixed(1);
+      byId("access-share-percent").textContent = (accessShareBps / 100).toFixed(2);
+    };
+    ["trial-lychee", "revenue-unit-lychee", "revenue-cents-per-unit", "cost-unit-lychee",
+      "cost-cents-per-unit", "creator-share-bps", "access-share-bps"].forEach((id) => {
+      byId(id)?.addEventListener("input", updateTrial);
+    });
+    updateTrial();
+  })();
+</script>
 </body>
 </html>

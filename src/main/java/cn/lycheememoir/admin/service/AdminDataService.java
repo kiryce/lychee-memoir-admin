@@ -1207,13 +1207,17 @@ public class AdminDataService {
     public CreatorProgramConfig creatorProgramConfig() {
         ensureCreatorProgramConfig();
         return jdbcTemplate.queryForObject("""
-                select id, creator_share_bps, access_fee_creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_by, updated_at
+                select id, creator_share_bps, access_fee_creator_share_bps,
+                       revenue_unit_lychee, revenue_cents_per_unit,
+                       cost_unit_lychee, cost_cents_per_unit, updated_by, updated_at
                 from public.creator_program_config
                 where id = 1
                 """, (rs, rowNum) -> new CreatorProgramConfig(
                 rs.getLong("id"),
                 rs.getInt("creator_share_bps"),
                 rs.getInt("access_fee_creator_share_bps"),
+                rs.getInt("revenue_unit_lychee"),
+                rs.getInt("revenue_cents_per_unit"),
                 rs.getInt("cost_unit_lychee"),
                 rs.getInt("cost_cents_per_unit"),
                 rs.getString("updated_by"),
@@ -1225,6 +1229,8 @@ public class AdminDataService {
     public void updateCreatorProgramConfig(
             Integer creatorShareBps,
             Integer accessFeeCreatorShareBps,
+            Integer revenueUnitLychee,
+            Integer revenueCentsPerUnit,
             Integer costUnitLychee,
             Integer costCentsPerUnit,
             String actorPhone,
@@ -1232,13 +1238,21 @@ public class AdminDataService {
     ) {
         int share = creatorShareBps == null ? 2000 : creatorShareBps;
         int accessFeeShare = accessFeeCreatorShareBps == null ? 5000 : accessFeeCreatorShareBps;
-        int unit = costUnitLychee == null ? 270 : costUnitLychee;
+        int revenueUnit = revenueUnitLychee == null ? 100 : revenueUnitLychee;
+        int revenueCents = revenueCentsPerUnit == null ? 42 : revenueCentsPerUnit;
+        int unit = costUnitLychee == null ? 534 : costUnitLychee;
         int cost = costCentsPerUnit == null ? 100 : costCentsPerUnit;
         if (share < 0 || share > MAX_CREATOR_SHARE_BPS) {
             throw new IllegalArgumentException("创作者分成比例必须在 0% 到 10000% 之间");
         }
         if (accessFeeShare < 0 || accessFeeShare > MAX_CREATOR_SHARE_BPS) {
             throw new IllegalArgumentException("门槛费创作者分成比例必须在 0% 到 10000% 之间");
+        }
+        if (revenueUnit <= 0) {
+            throw new IllegalArgumentException("收入灵感单位必须大于 0");
+        }
+        if (revenueCents < 0) {
+            throw new IllegalArgumentException("收入金额不能为负数");
         }
         if (unit <= 0) {
             throw new IllegalArgumentException("成本灵感单位必须大于 0");
@@ -1251,15 +1265,17 @@ public class AdminDataService {
                 update public.creator_program_config
                 set creator_share_bps = ?,
                     access_fee_creator_share_bps = ?,
+                    revenue_unit_lychee = ?,
+                    revenue_cents_per_unit = ?,
                     cost_unit_lychee = ?,
                     cost_cents_per_unit = ?,
                     updated_by = ?,
                     updated_at = CURRENT_TIMESTAMP
                 where id = 1
-                """, share, accessFeeShare, unit, cost, actorPhone);
+                """, share, accessFeeShare, revenueUnit, revenueCents, unit, cost, actorPhone);
         auditService.record(actorPhone, "UPDATE_CREATOR_PROGRAM_CONFIG", "creator_program_config", 1L,
-                "creatorShareBps=%d; accessFeeCreatorShareBps=%d; costUnitLychee=%d; costCentsPerUnit=%d"
-                        .formatted(share, accessFeeShare, unit, cost), request);
+                "creatorShareBps=%d; accessFeeCreatorShareBps=%d; revenueUnitLychee=%d; revenueCentsPerUnit=%d; costUnitLychee=%d; costCentsPerUnit=%d"
+                        .formatted(share, accessFeeShare, revenueUnit, revenueCents, unit, cost), request);
     }
 
     public CreatorRevenueSummary creatorRevenueSummary() {
@@ -3830,8 +3846,10 @@ public class AdminDataService {
 
     private void ensureCreatorProgramConfig() {
         jdbcTemplate.update("""
-                insert into public.creator_program_config(id, creator_share_bps, access_fee_creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
-                values (1, 2000, 5000, 270, 100, CURRENT_TIMESTAMP)
+                insert into public.creator_program_config(
+                    id, creator_share_bps, access_fee_creator_share_bps,
+                    revenue_unit_lychee, revenue_cents_per_unit, cost_unit_lychee, cost_cents_per_unit, updated_at)
+                values (1, 2000, 5000, 100, 42, 534, 100, CURRENT_TIMESTAMP)
                 on conflict (id) do nothing
                 """);
     }
@@ -4819,6 +4837,8 @@ public class AdminDataService {
             long id,
             int creatorShareBps,
             int accessFeeCreatorShareBps,
+            int revenueUnitLychee,
+            int revenueCentsPerUnit,
             int costUnitLychee,
             int costCentsPerUnit,
             String updatedBy,
@@ -4832,8 +4852,46 @@ public class AdminDataService {
             return "%.2f".formatted(accessFeeCreatorShareBps / 100.0);
         }
 
+        public String creatorSubsidyMultiple() {
+            return "%.1f".formatted(creatorShareBps / 2000.0);
+        }
+
+        public String revenueYuan() {
+            return formatCents(revenueCentsPerUnit);
+        }
+
         public String costYuan() {
             return formatCents(costCentsPerUnit);
+        }
+
+        public String trialRevenueYuan() { return formatCentiCents(trialRevenueCentiCents()); }
+        public String trialCostYuan() { return formatCentiCents(trialCostCentiCents()); }
+        public String trialProfitYuan() { return formatCentiCents(trialProfitCentiCents()); }
+        public String trialCreatorYuan() {
+            return formatCentiCents(divideHalfUp(trialProfitCentiCents() * creatorShareBps, 10_000));
+        }
+        public String trialAccessCreatorYuan() {
+            return formatCentiCents(divideHalfUp(trialRevenueCentiCents() * accessFeeCreatorShareBps, 10_000));
+        }
+
+        private long trialRevenueCentiCents() {
+            return divideHalfUp(100L * revenueCentsPerUnit * 100L, Math.max(1, revenueUnitLychee));
+        }
+
+        private long trialCostCentiCents() {
+            return divideHalfUp(100L * costCentsPerUnit * 100L, Math.max(1, costUnitLychee));
+        }
+
+        private long trialProfitCentiCents() {
+            return Math.max(0L, trialRevenueCentiCents() - trialCostCentiCents());
+        }
+
+        private static long divideHalfUp(long numerator, long denominator) {
+            return numerator <= 0 ? 0 : (numerator + denominator / 2) / denominator;
+        }
+
+        private static String formatCentiCents(long centiCents) {
+            return "%.4f".formatted(centiCents / 10_000.0);
         }
     }
 

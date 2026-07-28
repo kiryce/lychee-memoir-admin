@@ -403,7 +403,9 @@ public class SchemaMaintenance implements ApplicationRunner {
                     id bigint NOT NULL DEFAULT 1,
                     creator_share_bps integer NOT NULL DEFAULT 2000,
                     access_fee_creator_share_bps integer NOT NULL DEFAULT 5000,
-                    cost_unit_lychee integer NOT NULL DEFAULT 270,
+                    revenue_unit_lychee integer NOT NULL DEFAULT 100,
+                    revenue_cents_per_unit integer NOT NULL DEFAULT 42,
+                    cost_unit_lychee integer NOT NULL DEFAULT 534,
                     cost_cents_per_unit integer NOT NULL DEFAULT 100,
                     updated_by varchar(64),
                     updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -411,12 +413,24 @@ public class SchemaMaintenance implements ApplicationRunner {
                     CONSTRAINT ck_creator_program_config_singleton CHECK (id = 1)
                 )
                 """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_program_config ADD COLUMN IF NOT EXISTS access_fee_creator_share_bps integer NOT NULL DEFAULT 5000");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_program_config ADD COLUMN IF NOT EXISTS revenue_unit_lychee integer NOT NULL DEFAULT 100");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_program_config ADD COLUMN IF NOT EXISTS revenue_cents_per_unit integer NOT NULL DEFAULT 42");
         jdbcTemplate.execute("""
-                INSERT INTO public.creator_program_config(id, creator_share_bps, access_fee_creator_share_bps, cost_unit_lychee, cost_cents_per_unit, updated_at)
-                VALUES (1, 2000, 5000, 270, 100, CURRENT_TIMESTAMP)
+                INSERT INTO public.creator_program_config(
+                    id, creator_share_bps, access_fee_creator_share_bps,
+                    revenue_unit_lychee, revenue_cents_per_unit, cost_unit_lychee, cost_cents_per_unit, updated_at)
+                VALUES (1, 2000, 5000, 100, 42, 534, 100, CURRENT_TIMESTAMP)
                 ON CONFLICT (id) DO NOTHING
                 """);
-        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_program_config ADD COLUMN IF NOT EXISTS access_fee_creator_share_bps integer NOT NULL DEFAULT 5000");
+        jdbcTemplate.execute("""
+                UPDATE public.creator_program_config
+                SET cost_unit_lychee = 534,
+                    cost_cents_per_unit = 100
+                WHERE id = 1
+                  AND cost_unit_lychee = 100
+                  AND cost_cents_per_unit = 42
+                """);
 
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_earning_ledger_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("""

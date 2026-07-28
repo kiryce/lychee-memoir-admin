@@ -1084,6 +1084,8 @@ public class AdminPageController {
     public String updateCreatorProgramConfig(
             @RequestParam(name = "creator_share_bps") Integer creatorShareBps,
             @RequestParam(name = "access_fee_creator_share_bps") Integer accessFeeCreatorShareBps,
+            @RequestParam(name = "revenue_unit_lychee") Integer revenueUnitLychee,
+            @RequestParam(name = "revenue_cents_per_unit") Integer revenueCentsPerUnit,
             @RequestParam(name = "cost_unit_lychee") Integer costUnitLychee,
             @RequestParam(name = "cost_cents_per_unit") Integer costCentsPerUnit,
             Principal principal,
@@ -1092,7 +1094,9 @@ public class AdminPageController {
     ) {
         return action(ra,
                 () -> dataService.updateCreatorProgramConfig(
-                        creatorShareBps, accessFeeCreatorShareBps, costUnitLychee, costCentsPerUnit, adminPhone(principal), request),
+                        creatorShareBps, accessFeeCreatorShareBps,
+                        revenueUnitLychee, revenueCentsPerUnit,
+                        costUnitLychee, costCentsPerUnit, adminPhone(principal), request),
                 "创作者分成配置已保存",
                 "/creator-program");
     }
