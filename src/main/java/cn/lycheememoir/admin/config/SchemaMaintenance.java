@@ -94,6 +94,7 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_user_rating_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_experience_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_score_config_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.creator_work_rating_tag_config_id_seq INCREMENT 1 START 1");
         jdbcTemplate.execute("""
                 CREATE TABLE IF NOT EXISTS public.creator_work_score_config (
                     id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_score_config_id_seq'), version integer NOT NULL,
@@ -109,6 +110,40 @@ public class SchemaMaintenance implements ApplicationRunner {
         jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_score_config_version ON public.creator_work_score_config(version)");
         jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_score_config_active ON public.creator_work_score_config(active) WHERE active");
         jdbcTemplate.execute("INSERT INTO public.creator_work_score_config(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM public.creator_work_score_config)");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.creator_work_rating_tag_config (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_rating_tag_config_id_seq'),
+                    tag_key varchar(32) NOT NULL,
+                    label varchar(20) NOT NULL,
+                    sentiment varchar(16) NOT NULL DEFAULT 'NEUTRAL',
+                    enabled boolean NOT NULL DEFAULT true,
+                    sort_order integer NOT NULL DEFAULT 0,
+                    updated_by varchar(120),
+                    created_at timestamp NOT NULL DEFAULT now(),
+                    updated_at timestamp NOT NULL DEFAULT now(),
+                    CONSTRAINT ck_creator_work_rating_tag_sentiment
+                        CHECK (sentiment IN ('POSITIVE', 'NEGATIVE', 'NEUTRAL'))
+                )
+                """);
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_rating_tag_key ON public.creator_work_rating_tag_config(tag_key)");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_rating_tag_label ON public.creator_work_rating_tag_config(lower(label))");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_work_rating_tag_active ON public.creator_work_rating_tag_config(enabled, sort_order, id)");
+        jdbcTemplate.execute("""
+                INSERT INTO public.creator_work_rating_tag_config(tag_key, label, sentiment, enabled, sort_order)
+                VALUES
+                    ('useful', '实用', 'POSITIVE', true, 10),
+                    ('fun', '有趣', 'POSITIVE', true, 20),
+                    ('stable', '稳定', 'POSITIVE', true, 30),
+                    ('easy_to_use', '容易使用', 'POSITIVE', true, 40),
+                    ('creative', '有创意', 'POSITIVE', true, 50),
+                    ('good_value', '性价比高', 'POSITIVE', true, 60),
+                    ('surprising', '令人惊喜', 'POSITIVE', true, 70),
+                    ('hard_to_understand', '难以理解', 'NEGATIVE', true, 110),
+                    ('unstable', '不稳定', 'NEGATIVE', true, 120),
+                    ('high_cost', '消耗较高', 'NEGATIVE', true, 130),
+                    ('not_helpful', '帮助不大', 'NEGATIVE', true, 140)
+                ON CONFLICT (tag_key) DO NOTHING
+                """);
         jdbcTemplate.execute("""
                 CREATE TABLE IF NOT EXISTS public.creator_work_ai_review (
                     id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_ai_review_id_seq'), work_type varchar(24) NOT NULL,
@@ -136,10 +171,23 @@ public class SchemaMaintenance implements ApplicationRunner {
                     id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_user_rating_id_seq'), work_type varchar(24) NOT NULL,
                     work_public_id varchar(64) NOT NULL, user_id bigint NOT NULL REFERENCES public.app_user(id),
                     rated_version_public_id varchar(64), stars integer NOT NULL CHECK (stars BETWEEN 1 AND 5),
-                    tags jsonb NOT NULL DEFAULT '[]'::jsonb, created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
+                    tags jsonb NOT NULL DEFAULT '[]'::jsonb, tag_keys jsonb NOT NULL DEFAULT '[]'::jsonb,
+                    created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
                 )
                 """);
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.creator_work_user_rating ADD COLUMN IF NOT EXISTS tag_keys jsonb NOT NULL DEFAULT '[]'::jsonb");
         jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_creator_work_rating_user ON public.creator_work_user_rating(work_type, work_public_id, user_id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_creator_work_rating_tag_keys ON public.creator_work_user_rating USING gin(tag_keys)");
+        jdbcTemplate.execute("""
+                UPDATE public.creator_work_user_rating rating
+                SET tag_keys = (
+                    SELECT COALESCE(jsonb_agg(config.tag_key ORDER BY item.ordinality), '[]'::jsonb)
+                    FROM jsonb_array_elements_text(COALESCE(rating.tags, '[]'::jsonb))
+                         WITH ORDINALITY AS item(label, ordinality)
+                    JOIN public.creator_work_rating_tag_config config ON config.label = item.label
+                )
+                WHERE rating.tag_keys = '[]'::jsonb AND rating.tags <> '[]'::jsonb
+                """);
         jdbcTemplate.execute("""
                 CREATE TABLE IF NOT EXISTS public.creator_work_experience (
                     id bigint PRIMARY KEY DEFAULT nextval('public.creator_work_experience_id_seq'), work_type varchar(24) NOT NULL,

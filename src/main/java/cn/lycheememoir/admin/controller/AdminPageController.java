@@ -971,11 +971,44 @@ public class AdminPageController {
         model.addAttribute("pageTitle", "AI 作品评分");
         model.addAttribute("config", dataService.workScoreConfig());
         model.addAttribute("summary", dataService.workScoreSummary());
+        model.addAttribute("ratingTags", dataService.workScoreRatingTags());
         model.addAttribute("reviews", dataService.workScoreReviews(status, workType, keyword, page, size));
         model.addAttribute("status", status);
         model.addAttribute("workType", workType);
         model.addAttribute("keyword", keyword);
         return "work-scores";
+    }
+
+    @PostMapping("/work-scores/tags")
+    public String createWorkScoreRatingTag(
+            @RequestParam(name = "tag_key") String tagKey,
+            @RequestParam String label,
+            @RequestParam String sentiment,
+            @RequestParam(defaultValue = "true") boolean enabled,
+            @RequestParam(name = "sort_order", defaultValue = "0") int sortOrder,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.createWorkScoreRatingTag(
+                        tagKey, label, sentiment, enabled, sortOrder, adminPhone(principal), request),
+                "用户评分标签已创建", "/work-scores");
+    }
+
+    @PostMapping("/work-scores/tags/{id}")
+    public String updateWorkScoreRatingTag(
+            @PathVariable long id,
+            @RequestParam String label,
+            @RequestParam String sentiment,
+            @RequestParam(defaultValue = "false") boolean enabled,
+            @RequestParam(name = "sort_order", defaultValue = "0") int sortOrder,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.updateWorkScoreRatingTag(
+                        id, label, sentiment, enabled, sortOrder, adminPhone(principal), request),
+                "用户评分标签已更新", "/work-scores");
     }
 
     @GetMapping("/work-scores/{id}")

@@ -2770,6 +2770,130 @@ public class AdminDataService {
                 number(row.get("average_score")).doubleValue(), number(row.get("rating_count")).longValue());
     }
 
+    public List<WorkScoreRatingTag> workScoreRatingTags() {
+        return jdbcTemplate.query("""
+                select tag.id, tag.tag_key, tag.label, tag.sentiment, tag.enabled, tag.sort_order,
+                       tag.updated_by, tag.created_at, tag.updated_at,
+                       (select count(*)
+                        from public.creator_work_user_rating rating
+                        where jsonb_exists(coalesce(rating.tag_keys, '[]'::jsonb), tag.tag_key)
+                           or jsonb_exists(coalesce(rating.tags, '[]'::jsonb), tag.label)) as usage_count
+                from public.creator_work_rating_tag_config tag
+                order by tag.sort_order asc, tag.id asc
+                """, (rs, rowNum) -> new WorkScoreRatingTag(
+                rs.getLong("id"), rs.getString("tag_key"), rs.getString("label"),
+                rs.getString("sentiment"), rs.getBoolean("enabled"), rs.getInt("sort_order"),
+                rs.getLong("usage_count"), rs.getString("updated_by"),
+                rs.getObject("created_at", LocalDateTime.class), rs.getObject("updated_at", LocalDateTime.class)
+        ));
+    }
+
+    @Transactional
+    public long createWorkScoreRatingTag(
+            String tagKey,
+            String label,
+            String sentiment,
+            boolean enabled,
+            int sortOrder,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String normalizedKey = normalizeRatingTagKey(tagKey);
+        String normalizedLabel = normalizeRatingTagLabel(label);
+        String normalizedSentiment = normalizeRatingTagSentiment(sentiment);
+        int normalizedSortOrder = normalizeRatingTagSortOrder(sortOrder);
+        requireUniqueRatingTag(null, normalizedKey, normalizedLabel);
+        Long id = jdbcTemplate.queryForObject("""
+                insert into public.creator_work_rating_tag_config(
+                    tag_key, label, sentiment, enabled, sort_order, updated_by, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, now(), now())
+                returning id
+                """, Long.class, normalizedKey, normalizedLabel, normalizedSentiment,
+                enabled, normalizedSortOrder, actorPhone);
+        if (id == null) {
+            throw new IllegalStateException("用户评分标签创建失败");
+        }
+        auditService.record(actorPhone, "CREATE_WORK_SCORE_RATING_TAG", "creator_work_rating_tag_config", id,
+                "key=" + normalizedKey + ",label=" + normalizedLabel + ",sentiment=" + normalizedSentiment, request);
+        return id;
+    }
+
+    @Transactional
+    public void updateWorkScoreRatingTag(
+            long id,
+            String label,
+            String sentiment,
+            boolean enabled,
+            int sortOrder,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String tagKey = jdbcTemplate.query("select tag_key from public.creator_work_rating_tag_config where id = ?",
+                rs -> rs.next() ? rs.getString(1) : null, id);
+        if (tagKey == null) {
+            throw new IllegalArgumentException("评分标签不存在");
+        }
+        String normalizedLabel = normalizeRatingTagLabel(label);
+        String normalizedSentiment = normalizeRatingTagSentiment(sentiment);
+        int normalizedSortOrder = normalizeRatingTagSortOrder(sortOrder);
+        requireUniqueRatingTag(id, tagKey, normalizedLabel);
+        int updated = jdbcTemplate.update("""
+                update public.creator_work_rating_tag_config
+                set label = ?, sentiment = ?, enabled = ?, sort_order = ?, updated_by = ?, updated_at = now()
+                where id = ?
+                """, normalizedLabel, normalizedSentiment, enabled, normalizedSortOrder, actorPhone, id);
+        requireUpdated(updated, "评分标签不存在");
+        auditService.record(actorPhone, "UPDATE_WORK_SCORE_RATING_TAG", "creator_work_rating_tag_config", id,
+                "key=" + tagKey + ",label=" + normalizedLabel + ",sentiment=" + normalizedSentiment
+                        + ",enabled=" + enabled + ",sort=" + normalizedSortOrder, request);
+    }
+
+    private void requireUniqueRatingTag(Long currentId, String tagKey, String label) {
+        Long duplicates = currentId == null
+                ? jdbcTemplate.queryForObject("""
+                        select count(*) from public.creator_work_rating_tag_config
+                        where tag_key = ? or lower(label) = lower(?)
+                        """, Long.class, tagKey, label)
+                : jdbcTemplate.queryForObject("""
+                        select count(*) from public.creator_work_rating_tag_config
+                        where id <> ? and (tag_key = ? or lower(label) = lower(?))
+                        """, Long.class, currentId, tagKey, label);
+        if (duplicates != null && duplicates > 0) {
+            throw new IllegalArgumentException("标签 key 或显示名称已存在");
+        }
+    }
+
+    private String normalizeRatingTagKey(String value) {
+        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        if (!normalized.matches("[a-z][a-z0-9_]{1,31}")) {
+            throw new IllegalArgumentException("标签 key 需要以字母开头，只能包含小写字母、数字和下划线，长度 2-32 位");
+        }
+        return normalized;
+    }
+
+    private String normalizeRatingTagLabel(String value) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.isEmpty() || normalized.length() > 20) {
+            throw new IllegalArgumentException("标签名称长度必须为 1-20 个字符");
+        }
+        return normalized;
+    }
+
+    private String normalizeRatingTagSentiment(String value) {
+        String normalized = value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
+        if (!List.of("POSITIVE", "NEGATIVE", "NEUTRAL").contains(normalized)) {
+            throw new IllegalArgumentException("标签倾向必须是正面、负面或中性");
+        }
+        return normalized;
+    }
+
+    private int normalizeRatingTagSortOrder(int value) {
+        if (value < 0 || value > 10000) {
+            throw new IllegalArgumentException("标签排序必须在 0-10000 之间");
+        }
+        return value;
+    }
+
     public PageResult<WorkScoreReviewRow> workScoreReviews(String status, String workType, String keyword, int page, int size) {
         SqlParts parts = new SqlParts("""
                 from public.creator_work_ai_review r
@@ -3957,6 +4081,27 @@ public class AdminDataService {
 
     public record WorkScoreSummary(long total, long pending, long failed, long completed, double averageScore, long ratingCount) {
         public String averageScoreText() { return "%.1f".formatted(averageScore); }
+    }
+
+    public record WorkScoreRatingTag(
+            long id,
+            String tagKey,
+            String label,
+            String sentiment,
+            boolean enabled,
+            int sortOrder,
+            long usageCount,
+            String updatedBy,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public String sentimentLabel() {
+            return switch (sentiment) {
+                case "POSITIVE" -> "正面";
+                case "NEGATIVE" -> "负面";
+                default -> "中性";
+            };
+        }
     }
 
     public record WorkScoreReviewRow(
