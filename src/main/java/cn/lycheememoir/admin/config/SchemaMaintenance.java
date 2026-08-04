@@ -102,7 +102,7 @@ public class SchemaMaintenance implements ApplicationRunner {
                     reliability_weight integer NOT NULL DEFAULT 20, usefulness_weight integer NOT NULL DEFAULT 15,
                     usability_weight integer NOT NULL DEFAULT 10, originality_weight integer NOT NULL DEFAULT 15,
                     ai_prior_count integer NOT NULL DEFAULT 5, observed_cost_min_samples integer NOT NULL DEFAULT 5,
-                    model varchar(80) NOT NULL DEFAULT 'gpt-5.6-luna', rubric_version varchar(40) NOT NULL DEFAULT 'work-score-v1',
+                    model varchar(80) NOT NULL DEFAULT 'gpt-5.6-luna', rubric_version varchar(40) NOT NULL DEFAULT 'work-score-v2-balanced',
                     active boolean NOT NULL DEFAULT true, updated_by varchar(120),
                     created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
                 )

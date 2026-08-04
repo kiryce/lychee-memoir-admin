@@ -3056,7 +3056,7 @@ public class AdminDataService {
             throw new IllegalArgumentException("AI 先验数量或真实成本样本阈值不正确");
         }
         String normalizedModel = hasText(model) ? limit(model.trim(), 80) : "gpt-5.6-luna";
-        String normalizedRubric = hasText(rubricVersion) ? limit(rubricVersion.trim(), 40) : "work-score-v1";
+        String normalizedRubric = hasText(rubricVersion) ? limit(rubricVersion.trim(), 40) : "work-score-v2-balanced";
         Integer version = jdbcTemplate.queryForObject("select coalesce(max(version), 0) + 1 from public.creator_work_score_config", Integer.class);
         jdbcTemplate.update("update public.creator_work_score_config set active = false, updated_at = now() where active = true");
         jdbcTemplate.update("""
