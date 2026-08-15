@@ -245,6 +245,46 @@ public class AdminPageController {
         return "creator-application-detail";
     }
 
+    @GetMapping("/reports")
+    public String reports(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, name = "target_type") String targetType,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        String resolvedStatus = status == null ? "PENDING" : status;
+        model.addAttribute("pageTitle", "用户举报处理");
+        model.addAttribute("reports", dataService.userReports(resolvedStatus, targetType, keyword, page, size));
+        model.addAttribute("status", resolvedStatus);
+        model.addAttribute("targetType", targetType);
+        model.addAttribute("keyword", keyword);
+        return "reports";
+    }
+
+    @GetMapping("/reports/{id}")
+    public String reportDetail(@PathVariable long id, Model model) {
+        model.addAttribute("pageTitle", "举报详情");
+        model.addAttribute("report", dataService.userReport(id));
+        return "report-detail";
+    }
+
+    @PostMapping("/reports/{id}/review")
+    public String reviewReport(
+            @PathVariable long id,
+            @RequestParam String status,
+            @RequestParam(required = false, name = "review_note") String reviewNote,
+            @RequestParam(required = false, name = "age_rating") String ageRating,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.reviewUserReport(id, status, reviewNote, ageRating,
+                        adminPhone(principal), request),
+                "举报处理结果已保存", "/reports/" + id);
+    }
+
     @PostMapping("/creator-applications/{id}/approve")
     public String approveCreatorApplication(
             @PathVariable long id,

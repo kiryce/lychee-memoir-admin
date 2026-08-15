@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('用户举报处理')}"></head>
+<body><div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('用户举报处理')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <form class="filters" th:action="@{/reports}" method="get">
+      <select name="status">
+        <option value="" th:selected="${status == null or status == ''}">全部状态</option>
+        <option value="PENDING" th:selected="${status == 'PENDING'}">待处理</option>
+        <option value="REVIEWING" th:selected="${status == 'REVIEWING'}">处理中</option>
+        <option value="RESOLVED" th:selected="${status == 'RESOLVED'}">已解决</option>
+        <option value="REJECTED" th:selected="${status == 'REJECTED'}">已驳回</option>
+      </select>
+      <select name="target_type">
+        <option value="">全部目标</option>
+        <option value="POST" th:selected="${targetType == 'POST'}">POST</option>
+        <option value="COMMENT" th:selected="${targetType == 'COMMENT'}">COMMENT</option>
+        <option value="USER" th:selected="${targetType == 'USER'}">USER</option>
+        <option value="AI_TOOL" th:selected="${targetType == 'AI_TOOL'}">AI_TOOL</option>
+        <option value="AI_SKILL" th:selected="${targetType == 'AI_SKILL'}">AI_SKILL</option>
+      </select>
+      <input name="keyword" placeholder="举报人、目标 ID、原因" th:value="${keyword}">
+      <button type="submit">筛选</button>
+    </form>
+    <section class="card"><strong>举报记录</strong><span class="muted"> 共 <span th:text="${reports.total}">0</span> 条</span></section>
+    <table><thead><tr><th>ID</th><th>举报人</th><th>目标</th><th>原因</th><th>状态</th><th>提交时间</th><th>操作</th></tr></thead>
+    <tbody>
+      <tr th:each="item : ${reports.items}">
+        <td th:text="${item.id}"></td>
+        <td><a th:href="@{/users/{id}(id=${item.reporterUserId})}" th:text="${item.reporterNickname ?: item.reporterPhone}"></a></td>
+        <td><strong th:text="${item.targetType}"></strong><div class="muted" th:text="${item.targetId}"></div></td>
+        <td th:text="${item.reason}"></td>
+        <td><span th:class="'badge ' + ${#strings.toLowerCase(item.status)}" th:text="${item.status}"></span></td>
+        <td th:text="${#temporals.format(item.createdAt, 'yyyy-MM-dd HH:mm')}"></td>
+        <td><a class="button secondary" th:href="@{/reports/{id}(id=${item.id})}">处理</a></td>
+      </tr>
+      <tr th:if="${#lists.isEmpty(reports.items)}"><td colspan="7" class="muted">当前没有符合条件的举报</td></tr>
+    </tbody></table>
+    <div th:replace="~{fragments :: pager(${reports}, '/reports')}"></div>
+  </main>
+</div></body></html>

@@ -54,7 +54,28 @@ public class SchemaMaintenance implements ApplicationRunner {
         ensureToolDataSchema();
         ensureCreatorWorkScoreSchema();
         ensureInviteCodeSchema();
+        ensureAppStoreComplianceSchema();
         log.info("Admin schema maintenance completed.");
+    }
+
+    private void ensureAppStoreComplianceSchema() {
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS age_band varchar(20)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS age_policy_version varchar(32)");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.app_user ADD COLUMN IF NOT EXISTS age_confirmed_at timestamp");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.alumni_post ADD COLUMN IF NOT EXISTS age_rating varchar(20) NOT NULL DEFAULT 'AGE_16_PLUS'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.ai_tool_publication ADD COLUMN IF NOT EXISTS age_rating varchar(20) NOT NULL DEFAULT 'AGE_16_PLUS'");
+        jdbcTemplate.execute("ALTER TABLE IF EXISTS public.ai_skill_publication ADD COLUMN IF NOT EXISTS age_rating varchar(20) NOT NULL DEFAULT 'AGE_16_PLUS'");
+        jdbcTemplate.execute("CREATE SEQUENCE IF NOT EXISTS public.user_report_id_seq INCREMENT 1 START 1");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS public.user_report (
+                    id bigint PRIMARY KEY DEFAULT nextval('public.user_report_id_seq'), reporter_user_id bigint NOT NULL,
+                    target_type varchar(24) NOT NULL, target_id varchar(64) NOT NULL, reason varchar(64) NOT NULL,
+                    detail varchar(1000), status varchar(20) NOT NULL DEFAULT 'PENDING', reviewed_by varchar(120),
+                    review_note varchar(1000), reviewed_at timestamp, created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_user_report_status_created ON public.user_report(status, created_at DESC)");
     }
 
     private void ensureInviteCodeSchema() {

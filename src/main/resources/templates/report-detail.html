@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('举报详情')}"></head>
+<body><div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('举报详情')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+    <section class="card">
+      <div class="actions"><a class="button secondary" th:href="@{/reports(status='PENDING')}">返回举报列表</a></div>
+      <dl class="detail-grid">
+        <dt>举报人</dt><dd><a th:href="@{/users/{id}(id=${report.reporterUserId})}" th:text="${report.reporterNickname ?: report.reporterPhone}"></a></dd>
+        <dt>目标</dt><dd><strong th:text="${report.targetType}"></strong> · <span th:text="${report.targetId}"></span></dd>
+        <dt>原因</dt><dd th:text="${report.reason}"></dd>
+        <dt>补充说明</dt><dd th:text="${report.detail ?: '-'}"></dd>
+        <dt>当前状态</dt><dd th:text="${report.status}"></dd>
+        <dt>提交时间</dt><dd th:text="${#temporals.format(report.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></dd>
+      </dl>
+    </section>
+    <section class="card">
+      <h2>处理举报</h2>
+      <form th:action="@{/reports/{id}/review(id=${report.id})}" method="post" class="form-grid">
+        <label>处理状态<select name="status" required>
+          <option value="REVIEWING">处理中</option><option value="RESOLVED">已解决</option><option value="REJECTED">驳回举报</option>
+        </select></label>
+        <label th:if="${report.supportsAgeRating()}">作品年龄等级<select name="age_rating">
+          <option value="">保持不变</option><option value="AGE_16_PLUS">16+</option><option value="AGE_18_PLUS">18+</option>
+        </select></label>
+        <label class="span-full">处理备注<textarea name="review_note" rows="5" maxlength="1000" th:text="${report.reviewNote}"></textarea></label>
+        <div class="actions span-full"><button type="submit">保存处理结果</button></div>
+      </form>
+    </section>
+  </main>
+</div></body></html>

@@ -51,6 +51,9 @@ public class AdminDataService {
     private static final List<String> ACTIVITY_IMAGE_FIELDS = List.of("poster_url", "group_qr_url", "qa_group_qr_url", "claim_qr_url");
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
+    private static final List<String> USER_REPORT_STATUSES = List.of("PENDING", "REVIEWING", "RESOLVED", "REJECTED");
+    private static final List<String> USER_REPORT_TARGET_TYPES = List.of("POST", "COMMENT", "USER", "AI_TOOL", "AI_SKILL");
+    private static final List<String> CONTENT_AGE_RATINGS = List.of("AGE_16_PLUS", "AGE_18_PLUS");
 
     private final JdbcTemplate jdbcTemplate;
     private final AdminAuditService auditService;
@@ -82,6 +85,87 @@ public class AdminDataService {
                 count("select count(*) from public.post_comment where created_at >= CURRENT_DATE"),
                 count("select count(*) from public.ai_usage_ledger where created_at >= CURRENT_DATE")
         );
+    }
+
+    public PageResult<UserReportRow> userReports(String status, String targetType, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.user_report r
+                join public.app_user u on u.id = r.reporter_user_id
+                where 1 = 1
+                """);
+        if (hasText(status)) parts.add("and r.status = ?", normalizeStatus(status, USER_REPORT_STATUSES, "举报状态无效"));
+        if (hasText(targetType)) parts.add("and r.target_type = ?", normalizeStatus(targetType, USER_REPORT_TARGET_TYPES, "举报目标类型无效"));
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (coalesce(u.nickname,'') ilike ? or u.phone ilike ? or r.target_id ilike ? or r.reason ilike ? or coalesce(r.detail,'') ilike ?)",
+                    like, like, like, like, like);
+        }
+        String select = """
+                select r.id, r.reporter_user_id, u.phone as reporter_phone, u.nickname as reporter_nickname,
+                       r.target_type, r.target_id, r.reason, r.detail, r.status, r.reviewed_by,
+                       r.review_note, r.reviewed_at, r.created_at, r.updated_at
+                """;
+        return queryPage(select, parts, "order by case when r.status='PENDING' then 0 else 1 end, r.created_at asc", page, size,
+                this::mapUserReportRow);
+    }
+
+    public UserReportRow userReport(long id) {
+        return jdbcTemplate.queryForObject("""
+                select r.id, r.reporter_user_id, u.phone as reporter_phone, u.nickname as reporter_nickname,
+                       r.target_type, r.target_id, r.reason, r.detail, r.status, r.reviewed_by,
+                       r.review_note, r.reviewed_at, r.created_at, r.updated_at
+                from public.user_report r join public.app_user u on u.id=r.reporter_user_id
+                where r.id=?
+                """, (rs, rowNum) -> mapUserReportRow(rs), id);
+    }
+
+    @Transactional
+    public void reviewUserReport(long id, String status, String reviewNote, String ageRating,
+                                 String actorPhone, HttpServletRequest request) {
+        String normalizedStatus = normalizeStatus(status, USER_REPORT_STATUSES, "举报状态无效");
+        UserReportRow report = userReport(id);
+        int updated = jdbcTemplate.update("""
+                update public.user_report set status=?, reviewed_by=?, review_note=?, reviewed_at=CURRENT_TIMESTAMP,
+                       updated_at=CURRENT_TIMESTAMP where id=?
+                """, normalizedStatus, actorPhone, hasText(reviewNote) ? reviewNote.trim() : null, id);
+        requireUpdated(updated, "举报记录不存在");
+        if (hasText(ageRating)) {
+            updateTargetAgeRating(report, normalizeStatus(ageRating, CONTENT_AGE_RATINGS, "年龄等级无效"));
+        }
+        auditService.record(actorPhone, "REVIEW_USER_REPORT", "user_report", id,
+                "status=" + normalizedStatus + (hasText(ageRating) ? ", ageRating=" + ageRating : ""), request);
+    }
+
+    private void updateTargetAgeRating(UserReportRow report, String rating) {
+        switch (report.targetType()) {
+            case "POST" -> {
+                jdbcTemplate.update("update public.alumni_post set age_rating=? where public_id=? or id::text=?",
+                        rating, report.targetId(), report.targetId());
+                jdbcTemplate.update("""
+                        update public.ai_tool_publication p set age_rating=? from public.alumni_post post
+                        where post.ai_tool_publication_id=p.id and (post.public_id=? or post.id::text=?)
+                        """, rating, report.targetId(), report.targetId());
+                jdbcTemplate.update("""
+                        update public.ai_skill_publication p set age_rating=? from public.alumni_post post
+                        where post.ai_skill_publication_id=p.id and (post.public_id=? or post.id::text=?)
+                        """, rating, report.targetId(), report.targetId());
+            }
+            case "AI_TOOL" -> {
+                jdbcTemplate.update("update public.ai_tool_publication set age_rating=? where public_id=?", rating, report.targetId());
+                jdbcTemplate.update("""
+                        update public.alumni_post post set age_rating=? from public.ai_tool_publication publication
+                        where post.ai_tool_publication_id=publication.id and publication.public_id=?
+                        """, rating, report.targetId());
+            }
+            case "AI_SKILL" -> {
+                jdbcTemplate.update("update public.ai_skill_publication set age_rating=? where public_id=?", rating, report.targetId());
+                jdbcTemplate.update("""
+                        update public.alumni_post post set age_rating=? from public.ai_skill_publication publication
+                        where post.ai_skill_publication_id=publication.id and publication.public_id=?
+                        """, rating, report.targetId());
+            }
+            default -> throw new IllegalArgumentException("该举报目标不支持设置年龄等级");
+        }
     }
 
     public PageResult<InviteCodeRow> inviteCodes(Boolean enabled, String keyword, int page, int size) {
@@ -3469,6 +3553,16 @@ public class AdminDataService {
         );
     }
 
+    private UserReportRow mapUserReportRow(ResultSet rs) throws SQLException {
+        return new UserReportRow(
+                rs.getLong("id"), rs.getLong("reporter_user_id"), rs.getString("reporter_phone"),
+                rs.getString("reporter_nickname"), rs.getString("target_type"), rs.getString("target_id"),
+                rs.getString("reason"), rs.getString("detail"), rs.getString("status"),
+                rs.getString("reviewed_by"), rs.getString("review_note"),
+                rs.getObject("reviewed_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class));
+    }
+
     private CreatorPayoutRow mapCreatorPayoutRow(ResultSet rs) throws SQLException {
         return new CreatorPayoutRow(
                 rs.getLong("id"),
@@ -4968,6 +5062,27 @@ public class AdminDataService {
             LocalDateTime createdAt,
             LocalDateTime updatedAt
     ) {
+    }
+
+    public record UserReportRow(
+            long id,
+            long reporterUserId,
+            String reporterPhone,
+            String reporterNickname,
+            String targetType,
+            String targetId,
+            String reason,
+            String detail,
+            String status,
+            String reviewedBy,
+            String reviewNote,
+            LocalDateTime reviewedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt
+    ) {
+        public boolean supportsAgeRating() {
+            return "POST".equals(targetType) || "AI_TOOL".equals(targetType) || "AI_SKILL".equals(targetType);
+        }
     }
 
     public record CreatorPayableRow(
