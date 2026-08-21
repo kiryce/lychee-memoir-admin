@@ -17,7 +17,7 @@ public class SecurityConfig {
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
                 .authorizeHttpRequests(registry -> registry
-                        .requestMatchers("/login", "/login/send-code", "/login/verify", "/css/**", "/js/**", "/vendor/**", "/actuator/health", "/admin/openapi/**").permitAll()
+                        .requestMatchers("/login", "/login/send-code", "/login/verify", "/css/**", "/js/**", "/vendor/**", "/actuator/health", "/openapi/**").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(exception -> exception
                         .authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/login")))
