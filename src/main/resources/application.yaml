@@ -31,6 +31,13 @@ server:
       enabled: true
       force: true
 
+springdoc:
+  api-docs:
+    path: /admin/openapi
+  paths-to-match: /admin/**
+  swagger-ui:
+    enabled: false
+
 admin:
   auth:
     username: ${ADMIN_LOGIN_USERNAME:}
