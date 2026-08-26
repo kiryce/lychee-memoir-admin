@@ -21,6 +21,7 @@
         <option value="USER" th:selected="${targetType == 'USER'}">USER</option>
         <option value="AI_TOOL" th:selected="${targetType == 'AI_TOOL'}">AI_TOOL</option>
         <option value="AI_SKILL" th:selected="${targetType == 'AI_SKILL'}">AI_SKILL</option>
+        <option value="AI_TOOL_SNAPSHOT" th:selected="${targetType == 'AI_TOOL_SNAPSHOT'}">AI_TOOL_SNAPSHOT</option>
       </select>
       <input name="keyword" placeholder="举报人、目标 ID、原因" th:value="${keyword}">
       <button type="submit">筛选</button>

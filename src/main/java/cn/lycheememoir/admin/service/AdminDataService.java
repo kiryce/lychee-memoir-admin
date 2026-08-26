@@ -52,7 +52,7 @@ public class AdminDataService {
     private static final List<String> MODERATION_TARGET_TYPES = List.of("POST", "COMMENT", "POST_IMAGE", "AVATAR", "FEEDBACK_IMAGE", "USER_PROFILE");
     private static final List<String> MODERATION_DECISIONS = List.of("PASS", "REVIEW", "BLOCK", "ERROR");
     private static final List<String> USER_REPORT_STATUSES = List.of("PENDING", "REVIEWING", "RESOLVED", "REJECTED");
-    private static final List<String> USER_REPORT_TARGET_TYPES = List.of("POST", "COMMENT", "USER", "AI_TOOL", "AI_SKILL");
+    private static final List<String> USER_REPORT_TARGET_TYPES = List.of("POST", "COMMENT", "USER", "AI_TOOL", "AI_SKILL", "AI_TOOL_SNAPSHOT");
     private static final List<String> CONTENT_AGE_RATINGS = List.of("AGE_16_PLUS", "AGE_18_PLUS");
 
     private final JdbcTemplate jdbcTemplate;
@@ -136,6 +136,21 @@ public class AdminDataService {
                 "status=" + normalizedStatus + (hasText(ageRating) ? ", ageRating=" + ageRating : ""), request);
     }
 
+    @Transactional
+    public void disableReportedSnapshot(long reportId, String actorPhone, HttpServletRequest request) {
+        UserReportRow report = userReport(reportId);
+        if (!"AI_TOOL_SNAPSHOT".equals(report.targetType())) {
+            throw new IllegalArgumentException("该举报目标不是 AI 应用快照");
+        }
+        int updated = jdbcTemplate.update("""
+                update public.ai_tool_usage_snapshot set status='DISABLED', updated_at=CURRENT_TIMESTAMP
+                where public_id=? and status <> 'DELETED'
+                """, report.targetId());
+        requireUpdated(updated, "分享内容不存在或已删除");
+        auditService.record(actorPhone, "DISABLE_AI_TOOL_SNAPSHOT", "ai_tool_usage_snapshot", reportId,
+                "reportId=" + reportId, request);
+    }
+
     private void updateTargetAgeRating(UserReportRow report, String rating) {
         switch (report.targetType()) {
             case "POST" -> {
@@ -190,6 +205,35 @@ public class AdminDataService {
                 rs.getString("updated_by"),
                 rs.getObject("created_at", LocalDateTime.class),
                 rs.getObject("updated_at", LocalDateTime.class)
+        ));
+    }
+
+    public PageResult<ReferralRow> referrals(String status, String keyword, int page, int size) {
+        SqlParts parts = new SqlParts("""
+                from public.user_referral r
+                join public.app_user inviter on inviter.id = r.inviter_user_id
+                join public.app_user invitee on invitee.id = r.invitee_user_id
+                where 1=1
+                """);
+        if (hasText(status)) {
+            parts.add("and r.status = ?", status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (r.code_snapshot ilike ? or inviter.nickname ilike ? or invitee.nickname ilike ? or inviter.phone ilike ? or invitee.phone ilike ?)",
+                    like, like, like, like, like);
+        }
+        return queryPage("""
+                select r.id, r.code_snapshot, r.status, r.risk_reason,
+                       r.inviter_reward_lychee, r.invitee_reward_lychee, r.rewarded_at, r.created_at,
+                       inviter.id inviter_id, inviter.nickname inviter_name, inviter.phone inviter_phone,
+                       invitee.id invitee_id, invitee.nickname invitee_name, invitee.phone invitee_phone
+                """, parts, "order by r.created_at desc, r.id desc", page, size, rs -> new ReferralRow(
+                rs.getLong("id"), rs.getString("code_snapshot"), rs.getString("status"), rs.getString("risk_reason"),
+                rs.getInt("inviter_reward_lychee"), rs.getInt("invitee_reward_lychee"),
+                rs.getObject("rewarded_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class),
+                rs.getLong("inviter_id"), rs.getString("inviter_name"), rs.getString("inviter_phone"),
+                rs.getLong("invitee_id"), rs.getString("invitee_name"), rs.getString("invitee_phone")
         ));
     }
 
@@ -3872,6 +3916,9 @@ public class AdminDataService {
         if (!normalized.matches("[A-Z0-9_-]{4,32}")) {
             throw new IllegalArgumentException("邀请码只能包含字母、数字、短横线或下划线，长度 4-32 位");
         }
+        if (normalized.startsWith("U_")) {
+            throw new IllegalArgumentException("U_ 前缀由平台个人邀请码保留，博主邀请码不能使用该前缀");
+        }
         return normalized;
     }
 
@@ -5083,6 +5130,10 @@ public class AdminDataService {
         public boolean supportsAgeRating() {
             return "POST".equals(targetType) || "AI_TOOL".equals(targetType) || "AI_SKILL".equals(targetType);
         }
+
+        public boolean isToolSnapshot() {
+            return "AI_TOOL_SNAPSHOT".equals(targetType);
+        }
     }
 
     public record CreatorPayableRow(
@@ -5226,6 +5277,15 @@ public class AdminDataService {
             String updatedBy,
             LocalDateTime createdAt,
             LocalDateTime updatedAt
+    ) {
+    }
+
+    public record ReferralRow(
+            long id, String code, String status, String riskReason,
+            int inviterRewardLychee, int inviteeRewardLychee,
+            LocalDateTime rewardedAt, LocalDateTime createdAt,
+            long inviterId, String inviterName, String inviterPhone,
+            long inviteeId, String inviteeName, String inviteePhone
     ) {
     }
 

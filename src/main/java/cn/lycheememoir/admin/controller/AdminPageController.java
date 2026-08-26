@@ -140,6 +140,21 @@ public class AdminPageController {
         return "invite-codes";
     }
 
+    @GetMapping("/referrals")
+    public String referrals(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        model.addAttribute("pageTitle", "好友邀请记录");
+        model.addAttribute("referrals", dataService.referrals(status, keyword, page, size));
+        model.addAttribute("status", status);
+        model.addAttribute("keyword", keyword);
+        return "referrals";
+    }
+
     @PostMapping("/invite-codes")
     public String createInviteCode(
             @RequestParam String code,
@@ -283,6 +298,17 @@ public class AdminPageController {
         return action(ra, () -> dataService.reviewUserReport(id, status, reviewNote, ageRating,
                         adminPhone(principal), request),
                 "举报处理结果已保存", "/reports/" + id);
+    }
+
+    @PostMapping("/reports/{id}/snapshot/disable")
+    public String disableReportedSnapshot(
+            @PathVariable long id,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.disableReportedSnapshot(id, adminPhone(principal), request),
+                "分享内容已禁用", "/reports/" + id);
     }
 
     @PostMapping("/creator-applications/{id}/approve")
