@@ -39,6 +39,8 @@ springdoc:
     enabled: false
 
 admin:
+  features:
+    work-scores: ${ADMIN_WORK_SCORES_ENABLED:false}
   auth:
     username: ${ADMIN_LOGIN_USERNAME:}
     allowed-phones: ${ADMIN_ALLOWED_PHONES:}

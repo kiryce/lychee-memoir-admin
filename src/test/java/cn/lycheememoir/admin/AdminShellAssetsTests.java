@@ -18,7 +18,26 @@ class AdminShellAssetsTests {
                 .contains("id=\"admin-sidebar\"")
                 .contains("data-nav-open")
                 .contains("data-nav-close")
+                .contains("@{/homepage-works}")
+                .doesNotContain("@{/work-scores}")
                 .contains("@{/js/admin-shell.js}");
+    }
+
+    @Test
+    void homepageEditorUsesOneFeaturedAndFourOrderedRecommendations() throws IOException {
+        String template = read("templates/homepage-works.html");
+        String script = read("static/js/homepage-works.js");
+
+        assertThat(template)
+                .contains("homepage-featured-preview")
+                .contains("homepage-recommendation-grid")
+                .contains("#numbers.sequence(0, 3)")
+                .contains("name=\"today_featured_post_id\"")
+                .contains("name=\"recommended_post_ids\"");
+        assertThat(script)
+                .contains("data-home-select")
+                .contains("new Set(values)")
+                .contains("renderPreview");
     }
 
     @Test

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('首页编排')}"></head>
+<body>
+<div class="shell">
+  <aside th:replace="~{fragments :: sidebar}"></aside>
+  <main class="main">
+    <div th:replace="~{fragments :: topbar('首页编排')}"></div>
+    <div th:replace="~{fragments :: flashes}"></div>
+
+    <section class="card homepage-preview-card">
+      <div class="card-title homepage-section-heading">
+        <div>
+          <h2>首页顶部预览</h2>
+          <p class="muted">一个今日精选大卡片，右侧按顺序展示四个推荐。</p>
+        </div>
+        <span class="badge approved">即时生效</span>
+      </div>
+
+      <div class="homepage-stage" data-homepage-stage>
+        <article class="homepage-featured-preview" data-home-preview="featured"
+                 th:classappend="${configuration.todayFeatured == null or !configuration.todayFeatured.eligible} ? ' is-empty'">
+          <img data-preview-cover alt="今日精选封面"
+               th:if="${configuration.todayFeatured != null and configuration.todayFeatured.coverUrl != null}"
+               th:src="${configuration.todayFeatured.coverUrl}">
+          <div class="homepage-image-placeholder"
+               th:unless="${configuration.todayFeatured != null and configuration.todayFeatured.coverUrl != null}">今日精选</div>
+          <div class="homepage-preview-copy">
+            <span class="homepage-slot-label">今日精选</span>
+            <strong data-preview-title
+                    th:text="${configuration.todayFeatured != null ? configuration.todayFeatured.title : '尚未配置'}">尚未配置</strong>
+            <small data-preview-author
+                   th:text="${configuration.todayFeatured != null ? (configuration.todayFeatured.authorNickname ?: configuration.todayFeatured.authorPhone) : '请选择作品'}">请选择作品</small>
+          </div>
+          <span class="homepage-invalid" th:if="${configuration.todayFeatured != null and !configuration.todayFeatured.eligible}">当前作品已失效</span>
+        </article>
+
+        <div class="homepage-recommendation-grid">
+          <article class="homepage-recommendation-preview"
+                   th:each="index : ${#numbers.sequence(0, 3)}"
+                   th:with="slot=${index < configuration.recommendations.size() ? configuration.recommendations[index] : null}"
+                   th:classappend="${slot == null or !slot.eligible} ? ' is-empty'"
+                   th:attr="data-home-preview=${'recommendation-' + index}">
+            <img data-preview-cover th:if="${slot != null and slot.coverUrl != null}"
+                 th:src="${slot.coverUrl}" th:alt="${slot.title + '封面'}">
+            <div class="homepage-image-placeholder" th:unless="${slot != null and slot.coverUrl != null}"
+                 th:text="${'推荐 ' + (index + 1)}">推荐</div>
+            <div class="homepage-preview-copy">
+              <span class="homepage-slot-label" th:text="${'推荐 ' + (index + 1)}">推荐</span>
+              <strong data-preview-title th:text="${slot != null ? slot.title : '尚未配置'}">尚未配置</strong>
+              <small data-preview-author
+                     th:text="${slot != null ? (slot.authorNickname ?: slot.authorPhone) : '请选择作品'}">请选择作品</small>
+            </div>
+            <span class="homepage-invalid" th:if="${slot != null and !slot.eligible}">当前作品已失效</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title homepage-section-heading">
+        <div>
+          <h2>精选与推荐设置</h2>
+          <p class="muted">四个推荐位的顺序就是首页从左到右、从上到下的展示顺序。</p>
+        </div>
+      </div>
+
+      <form class="homepage-editor" th:action="@{/homepage-works}" method="post" data-homepage-editor>
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <input type="hidden" name="campus_id" th:value="${campusId}">
+
+        <div class="homepage-editor-featured">
+          <label for="today-featured">今日精选</label>
+          <select id="today-featured" name="today_featured_post_id" required data-home-select="featured">
+            <option value="">请选择一个应用</option>
+            <option th:each="work : ${selectableWorks}"
+                    th:value="${work.postId}"
+                    th:selected="${featuredPostId != null and featuredPostId == work.postId}"
+                    th:text="${work.title + ' · ' + (work.authorNickname ?: work.authorPhone)}"
+                    th:attr="data-title=${work.title},data-author=${work.authorNickname ?: work.authorPhone},data-cover=${work.coverUrl}"></option>
+          </select>
+        </div>
+
+        <div class="homepage-editor-recommendations">
+          <div class="homepage-editor-slot" th:each="index : ${#numbers.sequence(0, 3)}">
+            <label th:for="${'recommended-' + index}" th:text="${'推荐 ' + (index + 1)}">推荐</label>
+            <select name="recommended_post_ids" required
+                    th:id="${'recommended-' + index}"
+                    th:attr="data-home-select=${'recommendation-' + index}">
+              <option value="">请选择一个应用</option>
+              <option th:each="work : ${selectableWorks}"
+                      th:value="${work.postId}"
+                      th:selected="${recommendationIds[index] != null and recommendationIds[index] == work.postId}"
+                      th:text="${work.title + ' · ' + (work.authorNickname ?: work.authorPhone)}"
+                      th:attr="data-title=${work.title},data-author=${work.authorNickname ?: work.authorPhone},data-cover=${work.coverUrl}"></option>
+            </select>
+          </div>
+        </div>
+
+        <div class="homepage-save-row">
+          <span class="muted" data-homepage-validation>精选和推荐不能选择同一个应用。</span>
+          <button type="submit">保存首页编排</button>
+        </div>
+      </form>
+    </section>
+
+    <form class="filters" th:action="@{/homepage-works}" method="get">
+      <input type="hidden" name="campus_id" th:value="${campusId}">
+      <input name="keyword" placeholder="搜索应用、作者或应用 ID" th:value="${keyword}">
+      <button type="submit">搜索候选</button>
+      <a class="button secondary" th:href="@{/homepage-works(campus_id=${campusId})}">清除</a>
+    </form>
+
+    <section class="card">
+      <div class="card-title homepage-section-heading">
+        <div>
+          <h2>可选应用</h2>
+          <p class="muted">仅显示已进入广场、公开发布且存在有效版本的应用。</p>
+        </div>
+        <span class="muted">共 <strong th:text="${candidates.total}">0</strong> 个</span>
+      </div>
+
+      <table aria-label="首页编排候选应用">
+        <thead>
+        <tr><th>封面</th><th>应用</th><th>作者</th><th>分类</th><th>发布时间</th><th>帖子 ID</th></tr>
+        </thead>
+        <tbody>
+        <tr th:each="work : ${candidates.items}">
+          <td>
+            <img class="homepage-candidate-cover" th:if="${work.coverUrl != null}" th:src="${work.coverUrl}" th:alt="${work.title + '封面'}">
+            <span class="homepage-candidate-cover is-empty" th:unless="${work.coverUrl != null}">无封面</span>
+          </td>
+          <td>
+            <strong th:text="${work.title}">应用名称</strong>
+            <div class="muted" th:text="${work.toolPublicId}">应用 ID</div>
+          </td>
+          <td th:text="${work.authorNickname ?: work.authorPhone}">作者</td>
+          <td><span class="badge" th:text="${work.category}">分类</span></td>
+          <td th:text="${#temporals.format(work.createdAt, 'yyyy-MM-dd HH:mm')}">时间</td>
+          <td th:text="${work.postPublicId}">帖子 ID</td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(candidates.items)}">
+          <td colspan="6" class="muted">当前条件下没有可用于首页编排的应用</td>
+        </tr>
+        </tbody>
+      </table>
+
+      <div class="pagination">
+        <span class="muted">第 <span th:text="${candidates.page + 1}">1</span> / <span th:text="${candidates.totalPages}">1</span> 页</span>
+        <a class="button secondary" th:if="${candidates.page > 0}"
+           th:href="@{/homepage-works(campus_id=${campusId},keyword=${keyword},page=${candidates.page - 1},size=${candidates.size})}">上一页</a>
+        <a class="button secondary" th:if="${candidates.page + 1 < candidates.totalPages}"
+           th:href="@{/homepage-works(campus_id=${campusId},keyword=${keyword},page=${candidates.page + 1},size=${candidates.size})}">下一页</a>
+      </div>
+    </section>
+  </main>
+</div>
+<script defer th:src="@{/js/homepage-works.js}"></script>
+</body>
+</html>

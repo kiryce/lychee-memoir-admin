@@ -12,6 +12,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -979,6 +980,150 @@ public class AdminDataService {
                        (select count(*) from public.post_comment pc where pc.post_id = p.id) as comment_count
                 """;
         return queryPage(select, parts, "order by p.created_at desc", page, size, this::mapPostRow);
+    }
+
+    public HomepageWorks homepageWorks(String campusId) {
+        String campus = normalizeCampusId(campusId);
+        List<HomepageWorkSlotRow> slots = jdbcTemplate.query("""
+                select s.slot_type, s.position, s.post_id, s.updated_at,
+                       p.public_id as post_public_id, p.status as post_status,
+                       tool.public_id as tool_public_id, tool.title, tool.cover_url, tool.category,
+                       u.nickname as author_nickname, u.phone as author_phone,
+                       (p.status = 'APPROVED'
+                         and p.content_type = 'AI_TOOL'
+                         and tool.id = p.ai_tool_publication_id
+                         and tool.post_id = p.id
+                         and tool.status = 'PUBLISHED'
+                         and tool.visibility = 'PUBLIC'
+                         and tool.active_version_id is not null) as eligible
+                from public.homepage_work_slot s
+                join public.alumni_post p on p.id = s.post_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                left join public.app_user u on u.id = p.author_id
+                where s.campus_id = ?
+                order by case when s.slot_type = 'TODAY_FEATURED' then 0 else 1 end, s.position
+                """, (rs, rowNum) -> mapHomepageWorkSlotRow(rs), campus);
+        HomepageWorkSlotRow featured = slots.stream()
+                .filter(slot -> "TODAY_FEATURED".equals(slot.slotType()))
+                .findFirst()
+                .orElse(null);
+        List<HomepageWorkSlotRow> recommendations = slots.stream()
+                .filter(slot -> "RECOMMENDED".equals(slot.slotType()))
+                .toList();
+        return new HomepageWorks(campus, featured, recommendations);
+    }
+
+    public PageResult<HomepageCandidateRow> homepageWorkCandidates(String campusId, String keyword, int page, int size) {
+        String campus = normalizeCampusId(campusId);
+        SqlParts parts = new SqlParts("""
+                from public.alumni_post p
+                join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                join public.app_user u on u.id = p.author_id
+                where p.status = 'APPROVED'
+                  and p.content_type = 'AI_TOOL'
+                  and p.campus_id in (?, ?)
+                  and tool.post_id = p.id
+                  and tool.status = 'PUBLISHED'
+                  and tool.visibility = 'PUBLIC'
+                  and tool.active_version_id is not null
+                """);
+        parts.args.add(campus);
+        parts.args.add("szu".equals(campus) ? "yuehai" : campus);
+        if (hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            parts.add("and (tool.title ilike ? or coalesce(u.nickname, '') ilike ? or u.phone ilike ? or tool.public_id ilike ?)",
+                    like, like, like, like);
+        }
+        String select = """
+                select p.id as post_id, p.public_id as post_public_id,
+                       tool.public_id as tool_public_id, tool.title, tool.cover_url, tool.category,
+                       u.nickname as author_nickname, u.phone as author_phone, p.created_at
+                """;
+        return queryPage(select, parts, "order by p.created_at desc, p.id desc", page, size,
+                rs -> new HomepageCandidateRow(
+                        rs.getLong("post_id"),
+                        rs.getString("post_public_id"),
+                        rs.getString("tool_public_id"),
+                        rs.getString("title"),
+                        rs.getString("cover_url"),
+                        rs.getString("category"),
+                        rs.getString("author_nickname"),
+                        rs.getString("author_phone"),
+                        rs.getObject("created_at", LocalDateTime.class)
+                ));
+    }
+
+    @Transactional
+    public void updateHomepageWorks(
+            String campusId,
+            Long todayFeaturedPostId,
+            List<Long> recommendedPostIds,
+            String actorPhone,
+            HttpServletRequest request
+    ) {
+        String campus = normalizeCampusId(campusId);
+        if (todayFeaturedPostId == null || recommendedPostIds == null || recommendedPostIds.size() != 4
+                || recommendedPostIds.stream().anyMatch(java.util.Objects::isNull)) {
+            throw new IllegalArgumentException("请选择 1 个今日精选和 4 个推荐作品");
+        }
+        List<Long> orderedIds = new ArrayList<>(5);
+        orderedIds.add(todayFeaturedPostId);
+        orderedIds.addAll(recommendedPostIds);
+        if (new LinkedHashSet<>(orderedIds).size() != 5) {
+            throw new IllegalArgumentException("精选和推荐作品不能重复");
+        }
+        jdbcTemplate.query(
+                "select pg_advisory_xact_lock(hashtext(?))",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> { },
+                "homepage-works:" + campus
+        );
+        String placeholders = String.join(",", java.util.Collections.nCopies(orderedIds.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(campus);
+        args.add("szu".equals(campus) ? "yuehai" : campus);
+        args.addAll(orderedIds);
+        Integer eligible = jdbcTemplate.queryForObject("""
+                select count(*)
+                from public.alumni_post p
+                join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                where p.status = 'APPROVED'
+                  and p.content_type = 'AI_TOOL'
+                  and p.campus_id in (?, ?)
+                  and tool.post_id = p.id
+                  and tool.status = 'PUBLISHED'
+                  and tool.visibility = 'PUBLIC'
+                  and tool.active_version_id is not null
+                  and p.id in (%s)
+                """.formatted(placeholders), Integer.class, args.toArray());
+        if (eligible == null || eligible != 5) {
+            throw new IllegalArgumentException("所选作品已下架或不再满足首页展示条件，请刷新后重选");
+        }
+        jdbcTemplate.update("delete from public.homepage_work_slot where campus_id = ?", campus);
+        insertHomepageSlot(campus, "TODAY_FEATURED", 0, todayFeaturedPostId);
+        for (int index = 0; index < recommendedPostIds.size(); index++) {
+            insertHomepageSlot(campus, "RECOMMENDED", index + 1, recommendedPostIds.get(index));
+        }
+        auditService.record(actorPhone, "UPDATE_HOMEPAGE_WORKS", "homepage_work_slot", null,
+                "campus=%s; featured=%d; recommended=%s".formatted(campus, todayFeaturedPostId, recommendedPostIds), request);
+    }
+
+    private void insertHomepageSlot(String campus, String slotType, int position, long postId) {
+        jdbcTemplate.update("""
+                insert into public.homepage_work_slot(
+                    campus_id, slot_type, position, post_id, updated_by_user_id, created_at, updated_at)
+                values (?, ?, ?, ?, null, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, campus, slotType, position, postId);
+    }
+
+    private String normalizeCampusId(String campusId) {
+        String normalized = campusId == null ? "" : campusId.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            return "szu";
+        }
+        if (normalized.length() > 64 || !normalized.matches("[a-z0-9_-]+")) {
+            throw new IllegalArgumentException("校区 ID 格式无效");
+        }
+        return normalized;
     }
 
     public PostDetail postDetail(long postId) {
@@ -3304,6 +3449,23 @@ public class AdminDataService {
         );
     }
 
+    private HomepageWorkSlotRow mapHomepageWorkSlotRow(ResultSet rs) throws SQLException {
+        return new HomepageWorkSlotRow(
+                rs.getString("slot_type"),
+                rs.getInt("position"),
+                rs.getLong("post_id"),
+                rs.getString("post_public_id"),
+                rs.getString("tool_public_id"),
+                rs.getString("title"),
+                rs.getString("cover_url"),
+                rs.getString("category"),
+                rs.getString("author_nickname"),
+                rs.getString("author_phone"),
+                rs.getBoolean("eligible"),
+                rs.getObject("updated_at", LocalDateTime.class)
+        );
+    }
+
     private PostDetail mapPostDetail(ResultSet rs, int rowNum) throws SQLException {
         return new PostDetail(
                 rs.getLong("id"),
@@ -4480,6 +4642,42 @@ public class AdminDataService {
             long commentCount,
             LocalDateTime createdAt,
             LocalDateTime updatedAt
+    ) {
+    }
+
+    public record HomepageWorks(
+            String campusId,
+            HomepageWorkSlotRow todayFeatured,
+            List<HomepageWorkSlotRow> recommendations
+    ) {
+    }
+
+    public record HomepageWorkSlotRow(
+            String slotType,
+            int position,
+            long postId,
+            String postPublicId,
+            String toolPublicId,
+            String title,
+            String coverUrl,
+            String category,
+            String authorNickname,
+            String authorPhone,
+            boolean eligible,
+            LocalDateTime updatedAt
+    ) {
+    }
+
+    public record HomepageCandidateRow(
+            long postId,
+            String postPublicId,
+            String toolPublicId,
+            String title,
+            String coverUrl,
+            String category,
+            String authorNickname,
+            String authorPhone,
+            LocalDateTime createdAt
     ) {
     }
 

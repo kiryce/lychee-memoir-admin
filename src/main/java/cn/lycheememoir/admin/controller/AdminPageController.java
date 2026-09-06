@@ -2,9 +2,15 @@ package cn.lycheememoir.admin.controller;
 
 import cn.lycheememoir.admin.service.AdminDataService;
 import cn.lycheememoir.admin.service.AdminOssStorageService;
+import cn.lycheememoir.admin.service.PageResult;
 import jakarta.servlet.http.HttpServletRequest;
 import java.security.Principal;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -13,12 +19,16 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import org.springframework.web.server.ResponseStatusException;
 
 @Controller
 public class AdminPageController {
 
     private final AdminDataService dataService;
     private final AdminOssStorageService storageService;
+
+    @Value("${admin.features.work-scores:false}")
+    private boolean workScoresEnabled;
 
     public AdminPageController(AdminDataService dataService,
                                AdminOssStorageService storageService) {
@@ -1025,6 +1035,48 @@ public class AdminPageController {
         return "analytics";
     }
 
+    @GetMapping("/homepage-works")
+    public String homepageWorks(
+            @RequestParam(defaultValue = "szu", name = "campus_id") String campusId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            Model model
+    ) {
+        AdminDataService.HomepageWorks configuration = dataService.homepageWorks(campusId);
+        PageResult<AdminDataService.HomepageCandidateRow> candidates =
+                dataService.homepageWorkCandidates(campusId, keyword, page, size);
+        List<AdminDataService.HomepageCandidateRow> selectableWorks =
+                dataService.homepageWorkCandidates(campusId, null, 0, 100).items();
+        List<Long> recommendationIds = new ArrayList<>(Collections.nCopies(4, null));
+        for (int index = 0; index < Math.min(4, configuration.recommendations().size()); index++) {
+            recommendationIds.set(index, configuration.recommendations().get(index).postId());
+        }
+        model.addAttribute("pageTitle", "首页编排");
+        model.addAttribute("configuration", configuration);
+        model.addAttribute("candidates", candidates);
+        model.addAttribute("selectableWorks", selectableWorks);
+        model.addAttribute("featuredPostId", configuration.todayFeatured() == null ? null : configuration.todayFeatured().postId());
+        model.addAttribute("recommendationIds", recommendationIds);
+        model.addAttribute("campusId", configuration.campusId());
+        model.addAttribute("keyword", keyword);
+        return "homepage-works";
+    }
+
+    @PostMapping("/homepage-works")
+    public String updateHomepageWorks(
+            @RequestParam(defaultValue = "szu", name = "campus_id") String campusId,
+            @RequestParam(name = "today_featured_post_id") Long todayFeaturedPostId,
+            @RequestParam(name = "recommended_post_ids") List<Long> recommendedPostIds,
+            Principal principal,
+            HttpServletRequest request,
+            RedirectAttributes ra
+    ) {
+        return action(ra, () -> dataService.updateHomepageWorks(
+                        campusId, todayFeaturedPostId, recommendedPostIds, adminPhone(principal), request),
+                "首页精选与推荐已更新", "/homepage-works?campus_id=" + campusId);
+    }
+
     @GetMapping("/work-scores")
     public String workScores(
             @RequestParam(required = false) String status,
@@ -1034,6 +1086,7 @@ public class AdminPageController {
             @RequestParam(defaultValue = "20") int size,
             Model model
     ) {
+        requireWorkScoresEnabled();
         model.addAttribute("pageTitle", "AI 作品评分");
         model.addAttribute("config", dataService.workScoreConfig());
         model.addAttribute("summary", dataService.workScoreSummary());
@@ -1056,6 +1109,7 @@ public class AdminPageController {
             HttpServletRequest request,
             RedirectAttributes ra
     ) {
+        requireWorkScoresEnabled();
         return action(ra, () -> dataService.createWorkScoreRatingTag(
                         tagKey, label, sentiment, enabled, sortOrder, adminPhone(principal), request),
                 "用户评分标签已创建", "/work-scores");
@@ -1072,6 +1126,7 @@ public class AdminPageController {
             HttpServletRequest request,
             RedirectAttributes ra
     ) {
+        requireWorkScoresEnabled();
         return action(ra, () -> dataService.updateWorkScoreRatingTag(
                         id, label, sentiment, enabled, sortOrder, adminPhone(principal), request),
                 "用户评分标签已更新", "/work-scores");
@@ -1079,6 +1134,7 @@ public class AdminPageController {
 
     @GetMapping("/work-scores/{id}")
     public String workScoreReview(@PathVariable long id, Model model) {
+        requireWorkScoresEnabled();
         model.addAttribute("pageTitle", "AI 作品评测详情");
         model.addAttribute("review", dataService.workScoreReview(id));
         return "work-score-review";
@@ -1100,6 +1156,7 @@ public class AdminPageController {
             HttpServletRequest request,
             RedirectAttributes ra
     ) {
+        requireWorkScoresEnabled();
         return action(ra, () -> dataService.updateWorkScoreConfig(safetyWeight, costWeight, reliabilityWeight,
                         usefulnessWeight, usabilityWeight, originalityWeight, aiPriorCount, observedCostMinSamples,
                         model, rubricVersion, adminPhone(principal), request),
@@ -1113,14 +1170,22 @@ public class AdminPageController {
             HttpServletRequest request,
             RedirectAttributes ra
     ) {
+        requireWorkScoresEnabled();
         return action(ra, () -> dataService.rerunWorkScoreReview(id, adminPhone(principal), request),
                 "评测任务已按当前配置重新排队", "/work-scores");
     }
 
     @PostMapping("/work-scores/rerun-all")
     public String rerunAllWorkScores(Principal principal, HttpServletRequest request, RedirectAttributes ra) {
+        requireWorkScoresEnabled();
         return action(ra, () -> dataService.rerunAllCurrentWorkScores(adminPhone(principal), request),
                 "当前版本作品已按最新配置批量排队", "/work-scores");
+    }
+
+    private void requireWorkScoresEnabled() {
+        if (!workScoresEnabled) {
+            throw new ResponseStatusException(HttpStatus.GONE, "应用评分后台已关闭");
+        }
     }
 
     @GetMapping("/creator-program")
