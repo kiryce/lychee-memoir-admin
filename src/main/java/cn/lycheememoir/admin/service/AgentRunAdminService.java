@@ -70,10 +70,10 @@ public class AgentRunAdminService {
         Instant delivered=ended;
         for(Object value:List.of(image.get("image_end")==null?"":image.get("image_end"),sandbox.get("sandbox_end")==null?"":sandbox.get("sandbox_end")))if(value instanceof Timestamp t && (delivered==null || t.toInstant().isAfter(delivered)))delivered=t.toInstant();
         r.put("completion",running?"未完成":"已结束");
-        r.put("queue",started==null?legacyMs(m,"queueMs"):duration(accepted,started));
+        r.put("queue",started!=null ? duration(accepted,started) : m.has("acceptedAt") ? duration(accepted,ended==null?Instant.now():ended)+"（尚未执行）" : legacyMs(m,"queueMs"));
         r.put("first_model",m.has("firstModelAt") ? duration(accepted,instant(m.path("firstModelAt").asText(null))) : m.has("queueMs") && m.has("firstOutputMs") ? String.format(java.util.Locale.ROOT,"%.2f s",(m.path("queueMs").asDouble()+m.path("firstOutputMs").asDouble())/1000) : "未采集");
         r.put("first_preview",duration(accepted,instant(m.path("firstPreviewAt").asText(null))));
-        r.put("execution",started==null?legacyMs(m,"elapsedMs"):duration(started,ended==null?Instant.now():ended));
+        r.put("execution",started==null ? m.has("acceptedAt") ? "未开始" : legacyMs(m,"elapsedMs") : duration(started,ended==null?Instant.now():ended));
         r.put("wait",duration(accepted,running?Instant.now():delivered)+(running?"（进行中）":""));
         r.put("images_completed",image.get("image_completed")==null?"未采集":duration(accepted,((Timestamp)image.get("image_completed")).toInstant()));
         r.put("image_count",image.get("image_count"));r.put("image_pending",image.get("pending"));

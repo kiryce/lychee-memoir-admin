@@ -50,6 +50,12 @@ class AgentRewardsPostgresTests {
   assertThat(runs.list("123","w","LIGHTWEIGHT","model","COMPLETED","","",0,1).total()).isEqualTo(1);
   assertThat(runs.list("","","CODEX","","","","",0,25).total()).isZero();
  }
+ @Test void acceptedButNotStartedRunShowsLiveQueueAndCancelledQueueKeepsItsDuration(){
+  jdbc.execute("INSERT INTO ai_workspace_run(public_id,user_id,project_id,execution_engine,model,status,created_at) VALUES('q',1,1,'LIGHTWEIGHT','model','RUNNING',now())");
+  jdbc.execute("INSERT INTO ai_workspace_agent_metric VALUES('q',jsonb_build_object('acceptedAt',now()-interval '3 seconds'),now())");
+  var queued=runs.detail("q");assertThat(queued.get("queue").toString()).contains("尚未执行").doesNotContain("未采集");assertThat(queued.get("execution")).isEqualTo("未开始");assertThat(queued.get("completion")).isEqualTo("未完成");
+  jdbc.execute("UPDATE ai_workspace_run SET status='STOPPED',finished_at=now() WHERE public_id='q'");assertThat(runs.detail("q").get("completion")).isEqualTo("已结束");
+ }
  @Test void historicalDataIsNotFabricatedAndFailuresRetainKnownValues(){
   jdbc.execute("INSERT INTO ai_workspace_run(public_id,user_id,project_id,execution_engine,model,status,created_at,finished_at,error_code) VALUES('old',1,1,'CODEX','model','FAILED',now()-interval '1 hour',now(),'RESTART')");
   var row=runs.detail("old");assertThat(row.get("queue")).isEqualTo("未采集");assertThat(row.get("memory")).isEqualTo("未采集");assertThat(row.get("first_model")).isEqualTo("未采集");assertThat(row.get("model_cost")).isEqualTo("未采集");assertThat(row.get("error_code")).isEqualTo("RESTART");assertThat(row.get("completion")).isEqualTo("已结束");
