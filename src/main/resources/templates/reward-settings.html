@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('奖励设置')}"></head><body><div class="shell">
+<aside th:replace="~{fragments :: sidebar}"></aside><main class="main">
+<div th:replace="~{fragments :: topbar('奖励设置')}"></div><div th:replace="~{fragments :: flashes}"></div>
+<section class="card"><h2>全平台奖励</h2><p>保存后即时生效。注册赠送存入永久余额，邀请码奖励额外叠加；每日奖励适用于免费版和所有订阅，按北京时间每天领取一次。</p>
+<form th:action="@{/billing/reward-settings}" method="post">
+<input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"><input type="hidden" name="version" th:value="${settings.version}">
+<label>新用户注册赠送（灵感） <input required type="number" name="registrationBonus" min="0" max="1000000" th:value="${settings.registration_bonus}"></label>
+<label>全平台每日登录奖励（灵感） <input required type="number" name="dailyLoginReward" min="0" max="1000000" th:value="${settings.daily_login_reward}"></label>
+<button type="submit">保存奖励配置</button></form>
+<p class="muted">不会修改已发奖励、订单金额或付费套餐购买赠送。修改注册额度不会再次触发历史用户补发。</p></section>
+<section class="card"><h2>固定历史补发批次</h2><table><thead><tr><th>批次</th><th>切换时间</th><th>账号数</th><th>预计算额度</th><th>实际发放</th><th>待处理</th></tr></thead><tbody><tr th:each="b:${batches}"><td th:text="${b.batch_id}"></td><td th:text="${b.cutoff_at}"></td><td th:text="${b.users}"></td><td th:text="${b.planned}"></td><td th:text="${b.granted}"></td><td th:text="${b.pending}"></td></tr></tbody></table></section>
+<section class="card"><h2>最近 50 次修改</h2><table><thead><tr><th>修改人</th><th>修改时间</th><th>修改前</th><th>修改后</th></tr></thead><tbody><tr th:each="a:${audit}"><td th:text="${a.actor}"></td><td th:text="${a.created_at}"></td><td th:text="${a.before_json}"></td><td th:text="${a.after_json}"></td></tr></tbody></table></section>
+</main></div></body></html>
