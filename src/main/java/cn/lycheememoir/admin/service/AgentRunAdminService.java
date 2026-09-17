@@ -36,7 +36,32 @@ public class AgentRunAdminService {
     private void filter(StringBuilder where,List<Object> args,String column,String value){if(!value.isBlank()){where.append(" AND ").append(column).append("=?");args.add(value);}}
     public Map<String,Object> detail(String id){var rows=jdbc.queryForList(SELECT+FROM+" WHERE r.public_id=?",id);if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND);var row=rows.get(0);enrich(row);return row;}
     public List<Map<String,Object>> images(String id){return jdbc.queryForList("SELECT id,status,model,target_path,provider_cost,error_code,created_at,updated_at FROM ai_workspace_image_job WHERE run_id=? ORDER BY created_at",id);}
-    public List<Map<String,Object>> sandboxes(String id){return jdbc.queryForList("SELECT id,status,metrics_json::text metrics,created_at,updated_at FROM ai_workspace_sandbox_job WHERE run_id=? ORDER BY created_at",id);}
+    public List<Map<String,Object>> sandboxes(String id){
+        var rows=jdbc.queryForList("SELECT id,status,metrics_json::text metrics,result_json->>'code' error_code,created_at,updated_at FROM ai_workspace_sandbox_job WHERE run_id=? ORDER BY created_at",id);
+        for(var row:rows){JsonNode m=json(row.remove("metrics"));
+            row.put("queue",duration(((Timestamp)row.get("created_at")).toInstant(),instant(m.path("startedAt").asText(null))));
+            for(String key:List.of("elapsedMs","peakMemoryBytes","cpuUsageUsec","oomKilled","exitCode"))row.put(key,m.has(key)?m.path(key).asText():"未采集");
+            if(!m.has("exitCode") && m.path("peakMemoryBytes").asLong()==0)row.put("peakMemoryBytes","未采集（无有效采样）");
+            row.replaceAll((k,v)->v==null?"未采集":v);
+        }return rows;
+    }
+    public List<Map<String,Object>> operations(String id){
+        if(jdbc.queryForObject("SELECT to_regclass('ai_workspace_operation_metric') IS NOT NULL",Boolean.class)!=Boolean.TRUE)return List.of();
+        var rows=jdbc.queryForList("SELECT operation_id,kind,name,status,started_at,first_activity_at,finished_at,metadata::text metadata FROM ai_workspace_operation_metric WHERE run_id=? ORDER BY started_at,operation_id LIMIT 1000",id);
+        for(var row:rows){
+            JsonNode m=json(row.remove("metadata"));
+            Timestamp start=(Timestamp)row.get("started_at"),first=(Timestamp)row.get("first_activity_at"),end=(Timestamp)row.get("finished_at");
+            row.put("elapsed",duration(start.toInstant(),end==null?"RUNNING".equals(row.get("status"))?Instant.now():null:end.toInstant()));
+            row.put("first_delta",duration(start.toInstant(),first==null?null:first.toInstant()));
+            for(String key:List.of("model","reasoningEffort","contextCharacters","contextItems","input_tokens","output_tokens","total_tokens","cached_tokens","reasoning_tokens","code","httpStatus","costUsd","costSource","action","jobId"))
+                row.put(key,m.has(key)?m.path(key).asText():"未采集");
+            List<String> paths=new ArrayList<>();if(m.path("changedPaths").isArray())for(JsonNode path:m.path("changedPaths"))if(path.isTextual())paths.add(path.asText());
+            row.put("changed_paths",paths.isEmpty()?"—":String.join("、",paths));
+            row.put("cache_rate",m.path("input_tokens").asLong()>0 && m.has("cached_tokens")?String.format(Locale.ROOT,"%.1f%%",100.0*m.path("cached_tokens").asLong()/m.path("input_tokens").asLong()):"未采集");
+            row.put("costSource",m.path("costSource").asText("").equals("PROVIDER_COST")?"上游实报":m.path("costSource").asText("").equals("PRICE_TABLE_ESTIMATE")?"价格表估算":"未采集");
+            row.replaceAll((k,v)->v==null?"未采集":v);
+        }return rows;
+    }
     private void enrich(Map<String,Object> r){
         String id=r.get("run_id").toString();JsonNode m=json(r.remove("metrics"));
         var image=jdbc.queryForMap("""
@@ -80,6 +105,10 @@ public class AgentRunAdminService {
         r.put("image_cost",billing.get("image_cost")!=null?billing.get("image_cost"):image.get("provider_cost"));
         r.put("image_cost_source",billing.get("image_cost_source")!=null?billing.get("image_cost_source"):image.get("provider_cost")==null?null:"上游实报");
         r.put("image_charge",billing.get("image_charge"));
+        r.put("model_responses",m.has("modelResponses")?m.path("modelResponses").asLong():"未采集");
+        r.put("compactions",m.has("compactions")?m.path("compactions").asLong():"未采集");
+        r.put("continuations",m.has("continuations")?m.path("continuations").asLong():"未采集");
+        r.put("cache_rate",r.get("prompt_tokens") instanceof Number input && input.longValue()>0 && r.get("cache_hit_tokens") instanceof Number cached?String.format(Locale.ROOT,"%.1f%%",100.0*cached.longValue()/input.longValue()):"未采集");
         r.put("model_requests",m.has("modelRequests")?m.path("modelRequests").asLong():"未采集");
         r.put("tool_calls",m.has("toolCalls")?m.path("toolCalls").asLong():"未采集");
         r.put("memory",r.get("engine").equals("LIGHTWEIGHT")?"共享 JVM，不归属单次运行":m.has("codexSampledPeakBytes")?m.path("codexSampledPeakBytes").asLong()+" B（5 秒采样峰值）":"未采集");

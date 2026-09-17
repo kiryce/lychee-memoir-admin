@@ -61,4 +61,10 @@ class AgentRewardsPostgresTests {
   var row=runs.detail("old");assertThat(row.get("queue")).isEqualTo("未采集");assertThat(row.get("memory")).isEqualTo("未采集");assertThat(row.get("first_model")).isEqualTo("未采集");assertThat(row.get("model_cost")).isEqualTo("未采集");assertThat(row.get("error_code")).isEqualTo("RESTART");assertThat(row.get("completion")).isEqualTo("已结束");
   assertThat(runs.list("","","","","","2000-01-01T00:00","2000-01-02T00:00",0,25).total()).isZero();
  }
+ @Test void operationDetailsUseRealPersistedTimingsAndSanitizedMetadata(){
+  jdbc.execute("CREATE TABLE IF NOT EXISTS ai_workspace_operation_metric(run_id varchar(64),operation_id varchar(128),kind varchar(16),name varchar(100),status varchar(24),started_at timestamptz,first_activity_at timestamptz,finished_at timestamptz,metadata jsonb,PRIMARY KEY(run_id,operation_id))");
+  jdbc.update("DELETE FROM ai_workspace_operation_metric WHERE run_id='admin-detail'");
+  jdbc.execute("INSERT INTO ai_workspace_operation_metric VALUES('admin-detail','m','MODEL','RESPONSES','COMPLETED','2026-09-17T00:00:00Z','2026-09-17T00:00:02Z','2026-09-17T00:00:05Z','{\"input_tokens\":200,\"cached_tokens\":100,\"costUsd\":0.01,\"costSource\":\"PROVIDER_COST\",\"prompt\":\"SECRET\"}')");
+  var row=runs.operations("admin-detail").get(0);assertThat(row.get("elapsed")).isEqualTo("5.00 s");assertThat(row.get("first_delta")).isEqualTo("2.00 s");assertThat(row.get("cache_rate")).isEqualTo("50.0%");assertThat(row.get("costSource")).isEqualTo("上游实报");assertThat(row.toString()).doesNotContain("SECRET");
+ }
 }

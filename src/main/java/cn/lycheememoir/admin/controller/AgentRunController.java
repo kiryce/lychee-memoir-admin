@@ -18,5 +18,5 @@ public class AgentRunController {
         view.addAttribute("filters",Map.of("user",user,"workspace",workspace,"engine",engine,"model",model,"status",status,"from",from,"to",to));return "agent-runs";
     }
     @GetMapping("/agent-runs/{id}")
-    public String detail(@PathVariable String id,Model view){view.addAttribute("run",service.detail(id));view.addAttribute("images",service.images(id));view.addAttribute("sandboxes",service.sandboxes(id));return "agent-run-detail";}
+    public String detail(@PathVariable String id,Model view){view.addAttribute("run",service.detail(id));view.addAttribute("images",service.images(id));view.addAttribute("sandboxes",service.sandboxes(id));var ops=service.operations(id);view.addAttribute("operations",ops);view.addAttribute("toolFailures",ops.isEmpty()?"未采集":ops.stream().filter(o->"TOOL".equals(o.get("kind")) && "FAILED".equals(o.get("status"))).count());view.addAttribute("modelFailures",ops.isEmpty()?"未采集":ops.stream().filter(o->"MODEL".equals(o.get("kind")) && "FAILED".equals(o.get("status"))).count());return "agent-run-detail";}
 }
