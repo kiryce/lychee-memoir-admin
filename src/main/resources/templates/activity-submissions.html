@@ -49,7 +49,9 @@
           <div class="muted">
             帖子 <a th:href="@{/posts/{id}(id=${item.postId})}" th:text="${item.postId}"></a>
             / 状态 <span th:text="${item.postStatus}"></span>
-            <a th:if="${item.renderUrl()}" th:href="${item.renderUrl()}" target="_blank" rel="noreferrer">预览</a>
+            <a th:if="${item.externalUrl}" th:href="${item.externalUrl}" target="_blank" rel="noopener noreferrer">查看外链</a>
+            <a th:if="${item.managed and item.aiToolId != null}" th:href="@{/contest-preview/{id}(id=${item.id})}" target="_blank" rel="noopener">审核预览</a>
+            <a th:if="${!item.managed and item.renderUrl() != null}" th:href="${item.renderUrl()}" target="_blank" rel="noreferrer">预览</a>
           </div>
           <div th:if="${item.awardId}">
             <span class="badge active">获奖</span>

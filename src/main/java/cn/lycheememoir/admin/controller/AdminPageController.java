@@ -481,7 +481,7 @@ public class AdminPageController {
             @RequestParam(required = false) String slogan,
             @RequestParam String stage,
             @RequestParam(required = false, name = "stage_label") String stageLabel,
-            @RequestParam(defaultValue = "100", name = "participant_limit") Integer participantLimit,
+            @RequestParam(required = false, name = "participant_limit") Integer participantLimit,
             @RequestParam(defaultValue = "1", name = "max_submissions_per_user") Integer maxSubmissionsPerUser,
             @RequestParam(defaultValue = "false", name = "registration_enabled") boolean registrationEnabled,
             @RequestParam(defaultValue = "false", name = "submission_enabled") boolean submissionEnabled,
@@ -531,7 +531,7 @@ public class AdminPageController {
             @RequestParam(required = false) String slogan,
             @RequestParam String stage,
             @RequestParam(required = false, name = "stage_label") String stageLabel,
-            @RequestParam(defaultValue = "100", name = "participant_limit") Integer participantLimit,
+            @RequestParam(required = false, name = "participant_limit") Integer participantLimit,
             @RequestParam(defaultValue = "1", name = "max_submissions_per_user") Integer maxSubmissionsPerUser,
             @RequestParam(defaultValue = "false", name = "registration_enabled") boolean registrationEnabled,
             @RequestParam(defaultValue = "false", name = "submission_enabled") boolean submissionEnabled,
@@ -576,7 +576,7 @@ public class AdminPageController {
             @RequestParam(required = false) String slogan,
             @RequestParam String stage,
             @RequestParam(required = false, name = "stage_label") String stageLabel,
-            @RequestParam(defaultValue = "100", name = "participant_limit") Integer participantLimit,
+            @RequestParam(required = false, name = "participant_limit") Integer participantLimit,
             @RequestParam(defaultValue = "1", name = "max_submissions_per_user") Integer maxSubmissionsPerUser,
             @RequestParam(defaultValue = "false", name = "registration_enabled") boolean registrationEnabled,
             @RequestParam(defaultValue = "false", name = "submission_enabled") boolean submissionEnabled,
@@ -719,8 +719,11 @@ public class AdminPageController {
             RedirectAttributes ra
     ) {
         return action(ra,
-                () -> dataService.updateActivityRegistration(registrationId, nickname, wechat, participationMode, projectIdea,
-                        status, adminNote, adminPhone(principal), request),
+                () -> {
+                    dataService.requireActivityRegistration(activityId, registrationId);
+                    dataService.updateActivityRegistration(registrationId, nickname, wechat, participationMode, projectIdea,
+                        status, adminNote, adminPhone(principal), request);
+                },
                 "报名记录已更新",
                 "/activities/" + activityId + "/registrations");
     }
@@ -783,7 +786,10 @@ public class AdminPageController {
     @PostMapping("/activities/{activityId}/submissions/{submissionId}/approve")
     public String approveActivitySubmissionById(@PathVariable long activityId, @PathVariable long submissionId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra,
-                () -> dataService.approveActivitySubmission(submissionId, adminPhone(principal), request),
+                () -> {
+                    dataService.requireActivitySubmission(activityId, submissionId);
+                    dataService.approveActivitySubmission(submissionId, adminPhone(principal), request);
+                },
                 "活动投稿已通过",
                 "/activities/" + activityId + "/submissions");
     }
@@ -812,7 +818,10 @@ public class AdminPageController {
             RedirectAttributes ra
     ) {
         return action(ra,
-                () -> dataService.rejectActivitySubmission(submissionId, reason, adminPhone(principal), request),
+                () -> {
+                    dataService.requireActivitySubmission(activityId, submissionId);
+                    dataService.rejectActivitySubmission(submissionId, reason, adminPhone(principal), request);
+                },
                 "活动投稿已拒绝",
                 "/activities/" + activityId + "/submissions");
     }
@@ -850,8 +859,11 @@ public class AdminPageController {
             RedirectAttributes ra
     ) {
         return action(ra,
-                () -> dataService.updateActivitySubmission(submissionId, status, title, excerpt, reviewSuggestion,
-                        adminNote, adminPhone(principal), request),
+                () -> {
+                    dataService.requireActivitySubmission(activityId, submissionId);
+                    dataService.updateActivitySubmission(submissionId, status, title, excerpt, reviewSuggestion,
+                        adminNote, adminPhone(principal), request);
+                },
                 "活动投稿已更新",
                 "/activities/" + activityId + "/submissions");
     }
@@ -930,7 +942,10 @@ public class AdminPageController {
     @PostMapping("/activities/{activityId}/awards/{awardId}/delete")
     public String deleteActivityAwardById(@PathVariable long activityId, @PathVariable long awardId, Principal principal, HttpServletRequest request, RedirectAttributes ra) {
         return action(ra,
-                () -> dataService.deleteActivityAward(awardId, adminPhone(principal), request),
+                () -> {
+                    dataService.requireActivityAward(activityId, awardId);
+                    dataService.deleteActivityAward(awardId, adminPhone(principal), request);
+                },
                 "奖项已删除",
                 "/activities/" + activityId + "/awards");
     }
@@ -993,7 +1008,10 @@ public class AdminPageController {
             RedirectAttributes ra
     ) {
         return action(ra,
-                () -> dataService.updateAwardClaim(awardId, claimStatus, claimNote, adminPhone(principal), request),
+                () -> {
+                    dataService.requireActivityAward(activityId, awardId);
+                    dataService.updateAwardClaim(awardId, claimStatus, claimNote, adminPhone(principal), request);
+                },
                 "领奖状态已更新",
                 "/activities/" + activityId + "/awards");
     }

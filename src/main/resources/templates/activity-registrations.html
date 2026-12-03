@@ -41,7 +41,12 @@
         </td>
         <td>
           <div><strong th:text="${item.nickname}"></strong> <span class="badge" th:text="${item.participationMode}"></span></div>
-          <div class="muted" th:text="'微信：' + ${item.wechat}"></div>
+          <div>姓名 <span th:text="${item.realName ?: '未填写'}"></span></div>
+          <div><span th:text="${item.contactType == 'PHONE' ? '手机号' : '微信号'}"></span> <span th:text="${item.contactValue ?: item.wechat ?: '未填写'}"></span></div>
+          <div>学院 / 专业 <span th:text="${item.student == false ? '非学生' : (item.collegeOrMajor ?: '未填写')}"></span></div>
+          <div>最想收获 <span th:text="${item.expectation ?: '未填写'}"></span></div>
+          <div>AI 段位 <span th:text="${item.aiLevel ?: '未填写'}"></span></div>
+          <div>活动群 <span th:text="${item.joinedGroupChat == null ? '未填写' : (item.joinedGroupChat ? '已加入' : '还没加入')}"></span></div>
           <div class="pre muted" th:text="${item.projectIdea}"></div>
           <div class="pre" th:if="${item.adminNote}" th:text="'备注：' + ${item.adminNote}"></div>
         </td>

@@ -11,6 +11,6 @@ class AdminDataServicePostContentTypesTests {
     void postFiltersExposeOnlyCurrentContentTypes() {
         AdminDataService service = new AdminDataService(null, null, null, new AdminProperties(null, null, null, null, null));
 
-        assertThat(service.postContentTypes()).containsExactly("TEXT", "AI_TOOL", "AI_SKILL");
+        assertThat(service.postContentTypes()).containsExactly("TEXT", "AI_TOOL", "AI_SKILL", "EXTERNAL_URL");
     }
 }

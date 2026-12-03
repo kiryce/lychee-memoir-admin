@@ -15,6 +15,20 @@
         <a class="button secondary" th:if="${activityDashboard != null}" th:href="${activityBasePath + '/awards'}">奖项与领奖</a>
       </div>
     </section>
+    <section class="card" th:if="${activityDashboard != null}" th:with="a=${activityDashboard.activity}">
+      <h2>收稿与投票时间（北京时间）</h2>
+      <form th:action="@{/activities/{id}/schedule(id=${a.id})}" method="post">
+        <label>截稿时间<input type="datetime-local" name="cutoff" th:value="${a.cutoff}" required></label>
+        <label>统一公开时间<input type="datetime-local" name="reveal" th:value="${a.reveal}" required></label>
+        <label>投票截止时间<input type="datetime-local" name="closes" th:value="${a.closes}" required></label>
+        <label>每人总票数<input type="number" name="votes" min="1" max="100" th:value="${a.votesPerUser}" required></label>
+        <label><input type="checkbox" name="selfVote" value="true" th:checked="${a.selfVote}">允许作者自投</label>
+        <button type="submit" th:disabled="${a.revealed}">保存时间和票额</button>
+      </form>
+      <form th:if="${!a.revealed and a.cutoff != null}" th:action="@{/activities/{id}/reveal(id=${a.id})}" method="post">
+        <button type="submit" class="secondary">截稿后提前公开并开始投票</button>
+      </form>
+    </section>
     <section class="stats" th:if="${activityDashboard != null}">
       <div class="stat">报名人数<strong th:text="${activityDashboard.stats.participantCount}">0</strong></div>
       <div class="stat">投稿数<strong th:text="${activityDashboard.stats.submissionCount}">0</strong></div>
@@ -98,8 +112,8 @@
             <input name="stage_label" th:value="${activityDashboard == null ? '' : activityDashboard.activity.stageLabel}">
           </div>
           <div class="field">
-            <label>人数上限</label>
-            <input name="participant_limit" type="number" min="1" th:value="${activityDashboard == null ? 100 : activityDashboard.activity.participantLimit}">
+            <label>人数上限（留空不限）</label>
+            <input name="participant_limit" type="number" min="1" th:value="${activityDashboard == null ? null : activityDashboard.activity.participantLimit}">
           </div>
           <div class="field">
             <label>每人投稿数</label>

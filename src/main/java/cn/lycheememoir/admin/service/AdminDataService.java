@@ -30,7 +30,7 @@ public class AdminDataService {
     private static final int MAX_CREATOR_SHARE_BPS = 1_000_000;
     private static final List<String> FEEDBACK_STATUSES = List.of("OPEN", "PROCESSING", "RESOLVED", "CLOSED");
     private static final List<String> POST_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
-    private static final List<String> POST_CONTENT_TYPES = List.of("TEXT", "AI_TOOL", "AI_SKILL");
+    private static final List<String> POST_CONTENT_TYPES = List.of("TEXT", "AI_TOOL", "AI_SKILL","EXTERNAL_URL");
     private static final List<String> POST_CATEGORIES = List.of("SECOND_HAND", "TUTORING", "QNA", "RENTAL", "OTHER");
     private static final List<String> AI_TOOL_CATEGORIES = List.of("ARTWORK", "PROFILE", "UTILITY", "GAME", "EXPERIMENT");
     private static final List<String> COMMENT_STATUSES = List.of("PENDING", "APPROVED", "REJECTED", "DELETED");
@@ -39,7 +39,7 @@ public class AdminDataService {
     private static final List<String> ACTIVITY_PARTICIPATION_MODES = List.of("SOLO", "TEAM", "MATCH");
     private static final List<String> ACTIVITY_REGISTRATION_STATUSES = List.of("ACTIVE", "CANCELLED", "INVALID");
     private static final List<String> ACTIVITY_SUBMISSION_STATUSES = List.of("DRAFT", "PENDING_REVIEW", "APPROVED", "REJECTED", "WITHDRAWN");
-    private static final List<String> ACTIVITY_SUBMISSION_SOURCE_TYPES = List.of("CREATE_CENTER", "ZIP_UPLOAD", "FOLDER_UPLOAD");
+    private static final List<String> ACTIVITY_SUBMISSION_SOURCE_TYPES = List.of("CREATE_CENTER", "ZIP_UPLOAD", "FOLDER_UPLOAD", "EXTERNAL_URL");
     private static final List<String> ACTIVITY_AWARD_TYPES = List.of("JUDGE", "POPULARITY", "OTHER");
     private static final List<String> ACTIVITY_CLAIM_STATUSES = List.of("AVAILABLE", "CLAIMED");
     private static final List<String> PAYMENT_STATUSES = List.of("CREATED", "PREPAY", "PAID", "CLOSED", "FAILED", "ABNORMAL");
@@ -313,6 +313,8 @@ public class AdminDataService {
                        participant_limit, max_submissions_per_user, registration_enabled, submission_enabled,
                        voting_enabled, poster_url, group_qr_url, qa_group_qr_url, claim_qr_url, claim_note,
                        content_html, coalesce(prizes::text, '[]') as prizes_json, award_published_at,
+                       submission_deadline at time zone 'Asia/Shanghai' as cutoff, public_reveal_at at time zone 'Asia/Shanghai' as reveal,
+                       voting_deadline at time zone 'Asia/Shanghai' as closes, is_publicly_revealed,max_votes_per_user,allow_self_vote,
                        updated_by, created_at, updated_at
                 from public.activity_config
                 where id = ?
@@ -343,6 +345,8 @@ public class AdminDataService {
                        a.registration_enabled, a.submission_enabled, a.voting_enabled,
                        a.poster_url, a.group_qr_url, a.qa_group_qr_url, a.claim_qr_url, a.claim_note,
                        a.content_html, coalesce(a.prizes::text, '[]') as prizes_json,
+                       a.submission_deadline at time zone 'Asia/Shanghai' as cutoff,a.public_reveal_at at time zone 'Asia/Shanghai' as reveal,
+                       a.voting_deadline at time zone 'Asia/Shanghai' as closes,a.is_publicly_revealed,a.max_votes_per_user,a.allow_self_vote,
                        a.award_published_at, a.updated_by, a.created_at, a.updated_at
                 """;
         PageResult<ActivityConfigRow> configs = queryPage(select, parts, "order by a.created_at desc, a.id desc", page, size,
@@ -403,7 +407,7 @@ public class AdminDataService {
                 ps.setString(6, nullIfBlank(slogan));
                 ps.setString(7, normalizedStage);
                 ps.setString(8, nullIfBlank(stageLabel));
-                ps.setInt(9, Math.max(1, participantLimit == null ? 100 : participantLimit));
+                ps.setObject(9, participantLimit == null ? null : Math.max(1, participantLimit), java.sql.Types.INTEGER);
                 ps.setInt(10, Math.max(1, maxSubmissionsPerUser == null ? 1 : maxSubmissionsPerUser));
                 ps.setBoolean(11, registrationEnabled);
                 ps.setBoolean(12, submissionEnabled);
@@ -517,7 +521,7 @@ public class AdminDataService {
                 nullIfBlank(slogan),
                 normalizedStage,
                 nullIfBlank(stageLabel),
-                Math.max(1, participantLimit == null ? 100 : participantLimit),
+                participantLimit == null ? null : Math.max(1, participantLimit),
                 Math.max(1, maxSubmissionsPerUser == null ? 1 : maxSubmissionsPerUser),
                 registrationEnabled,
                 submissionEnabled,
@@ -568,7 +572,7 @@ public class AdminDataService {
             String like = "%" + keyword.trim() + "%";
             parts.add("""
                     and (
-                        r.nickname ilike ? or r.wechat ilike ? or r.project_idea ilike ?
+                        r.nickname ilike ? or coalesce(r.contact_value,r.wechat) ilike ? or concat_ws(' ',r.project_idea,r.real_name,r.college_or_major) ilike ?
                         or r.admin_note ilike ? or u.phone ilike ? or u.nickname ilike ?
                     )
                     """, like, like, like, like, like, like);
@@ -576,6 +580,7 @@ public class AdminDataService {
         String select = """
                 select r.id, r.user_id, u.phone as user_phone, u.nickname as user_nickname,
                        r.nickname, r.wechat, r.participation_mode, r.project_idea, r.status, r.admin_note,
+                       r.real_name,r.contact_type,r.contact_value,r.is_student,r.college_or_major,r.expectation,r.ai_level,r.joined_group_chat,
                        t.team_no, r.created_at, r.updated_at
                 """;
         return queryPage(select, parts, "order by r.created_at desc", page, size, this::mapActivityRegistrationRow);
@@ -607,7 +612,7 @@ public class AdminDataService {
                 where id = ?
                 """,
                 firstNonBlank(nickname, "未命名"),
-                firstNonBlank(wechat, "-"),
+                nullIfBlank(wechat),
                 normalizedMode,
                 nullIfBlank(projectIdea),
                 normalizedStatus,
@@ -628,7 +633,7 @@ public class AdminDataService {
         SqlParts parts = new SqlParts("""
                 from public.activity_submission s
                 join public.app_user u on u.id = s.user_id
-                join public.alumni_post p on p.id = s.post_id
+                left join public.alumni_post p on p.id = s.post_id
                 left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 left join lateral (
                     select id, award_title, award_rank
@@ -660,7 +665,7 @@ public class AdminDataService {
         }
         String select = """
                 select s.id, s.user_id, u.phone as user_phone, u.nickname as user_nickname,
-                       s.post_id, p.content_type, p.status as post_status, tool.public_id as ai_tool_id,
+                       s.workspace_public_id,s.external_url,s.managed,s.post_id, p.content_type, p.status as post_status, tool.public_id as ai_tool_id,
                        tool.title as ai_tool_title, tool.category as ai_tool_category,
                        s.source_type, s.status, s.title, s.excerpt, s.review_suggestion, s.admin_note,
                        coalesce(s.featured_synced, false) as featured_synced,
@@ -785,6 +790,7 @@ public class AdminDataService {
             HttpServletRequest request
     ) {
         requireActivitySubmission(activityId, submissionId);
+        if (awardId != null) requireActivityAward(activityId,awardId);
         String normalizedType = normalizeStatus(awardType, ACTIVITY_AWARD_TYPES, "奖项类型无效");
         if (!hasText(awardTitle)) {
             throw new IllegalArgumentException("奖项名称不能为空");
@@ -854,6 +860,10 @@ public class AdminDataService {
 
     @Transactional
     public void publishActivityAwards(long activityId, String actorPhone, HttpServletRequest request) {
+        if (!Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "select is_publicly_revealed from public.activity_config where id=? for update", Boolean.class, activityId))) {
+            throw new IllegalArgumentException("请先公开本场参赛作品，再发布获奖结果");
+        }
         Long awardCount = jdbcTemplate.queryForObject("select count(*) from public.activity_award where activity_id = ?", Long.class, activityId);
         if (awardCount == null || awardCount == 0) {
             throw new IllegalArgumentException("还没有获奖记录，不能发布");
@@ -862,9 +872,9 @@ public class AdminDataService {
                 select count(*)
                 from public.activity_award aw
                 join public.activity_submission s on s.id = aw.submission_id
-                join public.alumni_post p on p.id = s.post_id
+                left join public.alumni_post p on p.id = s.post_id
                 where aw.activity_id = ?
-                  and (s.status <> 'APPROVED' or p.status <> 'APPROVED')
+                  and (s.status <> 'APPROVED' or p.status is distinct from 'APPROVED')
                 """, Long.class, activityId);
         if (notApproved != null && notApproved > 0) {
             throw new IllegalArgumentException("获奖作品和绑定帖子必须都已通过审核");
@@ -987,15 +997,15 @@ public class AdminDataService {
         List<HomepageWorkSlotRow> slots = jdbcTemplate.query("""
                 select s.slot_type, s.position, s.post_id, s.updated_at,
                        p.public_id as post_public_id, p.status as post_status,
-                       tool.public_id as tool_public_id, tool.title, tool.cover_url, tool.category,
+                       tool.public_id as tool_public_id, coalesce(tool.title,p.title) as title, coalesce(tool.cover_url,p.html_cover_url) as cover_url, coalesce(p.work_category,tool.category) as category,
                        u.nickname as author_nickname, u.phone as author_phone,
                        (p.status = 'APPROVED'
-                         and p.content_type = 'AI_TOOL'
-                         and tool.id = p.ai_tool_publication_id
+                         and (p.content_type='EXTERNAL_URL' or (p.content_type='AI_SKILL' and p.work_category='SKILL_CASE') or
+                          (p.content_type = 'AI_TOOL' and tool.id = p.ai_tool_publication_id
                          and tool.post_id = p.id
                          and tool.status = 'PUBLISHED'
                          and tool.visibility = 'PUBLIC'
-                         and tool.active_version_id is not null) as eligible
+                         and tool.active_version_id is not null))) as eligible
                 from public.homepage_work_slot s
                 join public.alumni_post p on p.id = s.post_id
                 left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
@@ -1017,26 +1027,26 @@ public class AdminDataService {
         String campus = normalizeCampusId(campusId);
         SqlParts parts = new SqlParts("""
                 from public.alumni_post p
-                join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 join public.app_user u on u.id = p.author_id
                 where p.status = 'APPROVED'
-                  and p.content_type = 'AI_TOOL'
                   and p.campus_id in (?, ?)
-                  and tool.post_id = p.id
+                  and (p.content_type='EXTERNAL_URL' or (p.content_type='AI_SKILL' and p.work_category='SKILL_CASE') or
+                    (p.content_type='AI_TOOL' and tool.post_id = p.id
                   and tool.status = 'PUBLISHED'
                   and tool.visibility = 'PUBLIC'
-                  and tool.active_version_id is not null
+                  and tool.active_version_id is not null))
                 """);
         parts.args.add(campus);
         parts.args.add("szu".equals(campus) ? "yuehai" : campus);
         if (hasText(keyword)) {
             String like = "%" + keyword.trim() + "%";
-            parts.add("and (tool.title ilike ? or coalesce(u.nickname, '') ilike ? or u.phone ilike ? or tool.public_id ilike ?)",
+            parts.add("and (coalesce(tool.title,p.title) ilike ? or coalesce(u.nickname, '') ilike ? or u.phone ilike ? or tool.public_id ilike ?)",
                     like, like, like, like);
         }
         String select = """
                 select p.id as post_id, p.public_id as post_public_id,
-                       tool.public_id as tool_public_id, tool.title, tool.cover_url, tool.category,
+                       tool.public_id as tool_public_id, coalesce(tool.title,p.title) as title, coalesce(tool.cover_url,p.html_cover_url) as cover_url, coalesce(p.work_category,tool.category) as category,
                        u.nickname as author_nickname, u.phone as author_phone, p.created_at
                 """;
         return queryPage(select, parts, "order by p.created_at desc, p.id desc", page, size,
@@ -1085,14 +1095,14 @@ public class AdminDataService {
         Integer eligible = jdbcTemplate.queryForObject("""
                 select count(*)
                 from public.alumni_post p
-                join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
+                left join public.ai_tool_publication tool on tool.id = p.ai_tool_publication_id
                 where p.status = 'APPROVED'
-                  and p.content_type = 'AI_TOOL'
                   and p.campus_id in (?, ?)
-                  and tool.post_id = p.id
+                  and (p.content_type='EXTERNAL_URL' or (p.content_type='AI_SKILL' and p.work_category='SKILL_CASE') or
+                    (p.content_type='AI_TOOL' and tool.post_id = p.id
                   and tool.status = 'PUBLISHED'
                   and tool.visibility = 'PUBLIC'
-                  and tool.active_version_id is not null
+                  and tool.active_version_id is not null))
                   and p.id in (%s)
                 """.formatted(placeholders), Integer.class, args.toArray());
         if (eligible == null || eligible != 5) {
@@ -3850,7 +3860,9 @@ public class AdminDataService {
                 rs.getString("slogan"),
                 rs.getString("stage"),
                 rs.getString("stage_label"),
-                rs.getInt("participant_limit"),
+                rs.getObject("participant_limit", Integer.class),
+                rs.getObject("cutoff",LocalDateTime.class),rs.getObject("reveal",LocalDateTime.class),rs.getObject("closes",LocalDateTime.class),
+                rs.getBoolean("is_publicly_revealed"),rs.getInt("max_votes_per_user"),rs.getBoolean("allow_self_vote"),
                 rs.getInt("max_submissions_per_user"),
                 rs.getBoolean("registration_enabled"),
                 rs.getBoolean("submission_enabled"),
@@ -3882,6 +3894,9 @@ public class AdminDataService {
                 rs.getString("status"),
                 rs.getString("admin_note"),
                 rs.getString("team_no"),
+                rs.getString("real_name"),rs.getString("contact_type"),rs.getString("contact_value"),
+                rs.getObject("is_student",Boolean.class),rs.getString("college_or_major"),rs.getString("expectation"),
+                rs.getString("ai_level"),rs.getObject("joined_group_chat",Boolean.class),
                 rs.getObject("created_at", LocalDateTime.class),
                 rs.getObject("updated_at", LocalDateTime.class)
         );
@@ -3893,7 +3908,7 @@ public class AdminDataService {
                 rs.getLong("user_id"),
                 rs.getString("user_phone"),
                 rs.getString("user_nickname"),
-                rs.getLong("post_id"),
+                rs.getObject("post_id",Long.class),rs.getString("workspace_public_id"),rs.getString("external_url"),rs.getBoolean("managed"),
                 rs.getString("content_type"),
                 rs.getString("post_status"),
                 rs.getString("ai_tool_id"),
@@ -4015,7 +4030,17 @@ public class AdminDataService {
         );
     }
 
-    private void requireActivitySubmission(long activityId, long submissionId) {
+    public void requireActivityRegistration(long activityId, long id) {
+        if (!Boolean.TRUE.equals(jdbcTemplate.queryForObject("SELECT EXISTS(SELECT 1 FROM activity_registration WHERE id=? AND activity_id=?)",Boolean.class,id,activityId)))
+            throw new IllegalArgumentException("报名不属于本场活动");
+    }
+
+    public void requireActivityAward(long activityId, long id) {
+        if (!Boolean.TRUE.equals(jdbcTemplate.queryForObject("SELECT EXISTS(SELECT 1 FROM activity_award WHERE id=? AND activity_id=?)",Boolean.class,id,activityId)))
+            throw new IllegalArgumentException("奖项不属于本场活动");
+    }
+
+    public void requireActivitySubmission(long activityId, long submissionId) {
         Integer count = jdbcTemplate.queryForObject("""
                 select count(*)
                 from public.activity_submission
@@ -4523,7 +4548,8 @@ public class AdminDataService {
             String slogan,
             String stage,
             String stageLabel,
-            int participantLimit,
+            Integer participantLimit,
+            LocalDateTime cutoff,LocalDateTime reveal,LocalDateTime closes,boolean revealed,int votesPerUser,boolean selfVote,
             int maxSubmissionsPerUser,
             boolean registrationEnabled,
             boolean submissionEnabled,
@@ -4554,6 +4580,8 @@ public class AdminDataService {
             String status,
             String adminNote,
             String teamNo,
+            String realName, String contactType, String contactValue, Boolean student,
+            String collegeOrMajor, String expectation, String aiLevel, Boolean joinedGroupChat,
             LocalDateTime createdAt,
             LocalDateTime updatedAt
     ) {
@@ -4564,7 +4592,7 @@ public class AdminDataService {
             long userId,
             String userPhone,
             String userNickname,
-            long postId,
+            Long postId, String workspaceId, String externalUrl, boolean managed,
             String contentType,
             String postStatus,
             String aiToolId,

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org"><head th:replace="~{fragments :: head('新手村课程')}"></head>
+<body><div class="shell"><aside th:replace="~{fragments :: sidebar}"></aside><main class="main">
+<div th:replace="~{fragments :: topbar('新手村课程')}"></div><div th:replace="~{fragments :: flashes}"></div>
+<section class="card"><table><thead><tr><th>课程</th><th>等级</th><th>状态</th><th></th></tr></thead><tbody>
+<tr th:each="row : ${courses}"><td th:text="${row.title}"></td><td th:text="${row.level}"></td><td th:text="${row.enabled ? '展示中' : '已隐藏'}"></td><td><a th:href="@{/village-courses(edit=${row.id})}">编辑</a></td></tr>
+</tbody></table><a th:href="@{/village-courses}">新增课程</a></section>
+<section class="card"><form method="post" th:action="@{/village-courses}">
+<input type="hidden" name="id" th:value="${course['id']}"><input type="hidden" name="version" th:value="${course['version'] ?: 0}">
+<label>课程名<input name="title" required maxlength="160" th:value="${course['title']}"></label>
+<label>简介<textarea name="summary" maxlength="4000" th:text="${course['summary']}"></textarea></label>
+<label>等级<input type="number" name="level" min="1" max="4" required th:value="${course['level'] ?: 1}"></label>
+<label>难度<select name="difficulty"><option th:each="v : ${ {'BEGINNER','INTERMEDIATE','ADVANCED'} }" th:value="${v}" th:text="${v}" th:selected="${v == course['difficulty']}"></option></select></label>
+<label>形式<select name="format"><option th:each="v : ${ {'FEISHU_DOC','VIDEO','RESOURCE_PACK'} }" th:value="${v}" th:text="${v}" th:selected="${v == course['format']}"></option></select></label>
+<label>交付方式<select name="delivery"><option th:each="v : ${ {'DIRECT_LINK','LOGIN_REQUIRED_LINK','WECHAT_QR_MODAL'} }" th:value="${v}" th:text="${v}" th:selected="${v == course['delivery_type']}"></option></select></label>
+<label>分类（逗号分隔）<input name="categories" th:value="${course['categories']}"></label>
+<label>课程访问地址<input name="url" th:value="${course['target_url']}"></label>
+<label>二维码图片地址<input name="qr" th:value="${course['qr_code_url']}"></label>
+<label>排序<input type="number" name="sort" th:value="${course['sort_order'] ?: 0}"></label>
+<label><input type="checkbox" name="enabled" value="true" th:checked="${course['enabled']}">在主站展示</label><button>保存课程</button>
+</form></section>
+</main></div></body></html>

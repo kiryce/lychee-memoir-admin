@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org"><head th:replace="~{fragments :: head('官网运营配置')}"></head>
+<body><div class="shell"><aside th:replace="~{fragments :: sidebar}"></aside><main class="main">
+<div th:replace="~{fragments :: topbar('官网运营配置')}"></div><div th:replace="~{fragments :: flashes}"></div>
+<section class="card"><form method="post" th:action="@{/site-config}">
+<label for="config">首页、作品横幅、充值档位、配置助手及合作伙伴</label>
+<p>横幅与合作伙伴填写 title，可加 url、image_url 或 logo_url。重点活动另填 activity_id。充值档位使用 amount_cents（分），可加 badge。</p>
+<textarea id="config" name="config" rows="24" required th:text="${config}"></textarea>
+<input type="hidden" name="version" th:value="${version}"><button>保存官网配置</button></form></section>
+<section class="card"><h2>调整作品分类</h2><form method="post" th:action="@{/site-config/work-category}">
+<label>公开作品 ID<input type="number" min="1" required name="postId"></label>
+<label>展示分类<select name="category"><option value="">仅在全部作品展示</option><option value="PROFILE">个人主页</option><option value="HUMANITIES_TOOL">文科工具</option><option value="INTERACTIVE_SHOWCASE">互动展示</option><option value="SKILL_CASE">Skills 案例</option></select></label>
+<button>保存作品分类</button></form></section>
+</main></div></body></html>
